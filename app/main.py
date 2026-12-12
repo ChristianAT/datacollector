@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field as PField
 
-from . import auth, store
+from . import auth, secretutil, store
 from .collector import browse_connection, manager, test_connection
 from .plugins import REGISTRY, load_plugins
 from .targets import TARGET_TYPES, targets
@@ -29,7 +29,7 @@ logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("datacollector")
 STATIC = os.path.join(os.path.dirname(__file__), "static")
-VERSION = "0.16.0"
+VERSION = "0.17.0"
 
 
 @asynccontextmanager
@@ -43,6 +43,8 @@ async def lifespan(app):
     targets.reload()
     manager.start_all()
     monitor.start()
+    store.secure_files()
+    auth.announce_setup()
     log.info("Datencollector %s gestartet", VERSION)
     yield
     manager.stop_all()
@@ -74,7 +76,7 @@ monitor = notify.Monitor(_monitor_states)
 # ---------- Anmeldung und Rechte ----------
 COOKIE = "dc_session"
 LOCAL_COOKIE = "dc_local"
-PUBLIC_PATHS = {"/health", "/login", "/api/login", "/api/login-info", "/local-login", "/favicon.ico"}
+PUBLIC_PATHS = {"/health", "/login", "/api/login", "/api/login-info", "/einrichtung", "/api/setup", "/local-login", "/favicon.ico"}
 # Betrachter: nur Ansichten
 VIEWER_OK = [("GET", r"/ansicht"), ("GET", r"/api/me"), ("POST", r"/api/logout"), ("PUT", r"/api/me/password"),
              ("GET", r"/api/views"), ("POST", r"/api/views/\d+/history")]
@@ -97,8 +99,6 @@ def _client_ip(request: Request) -> str:
 
 
 def _current_user(request: Request):
-    if not auth.auth_active():
-        return auth.anonymous_admin()
     if auth.local_token() and _client_ip(request) in ("127.0.0.1", "::1") and \
             secrets.compare_digest(request.cookies.get(LOCAL_COOKIE, ""), auth.local_token()):
         return auth.local_window_admin()
@@ -142,17 +142,59 @@ def _audit_text(path):
     return "Änderung"
 
 
+ALLOWED_HOSTS = [h.strip().lower() for h in os.environ.get("ALLOWED_HOSTS", "").split(",") if h.strip()]
+SEC_HEADERS = {
+    "X-Frame-Options": "DENY",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "same-origin",
+    "Content-Security-Policy": ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                                "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"),
+}
+
+
+def _host_ok(request: Request) -> bool:
+    if not ALLOWED_HOSTS:
+        return True
+    host = (request.headers.get("host") or "").lower().rsplit(":", 1)[0].strip("[]")
+    return host in ALLOWED_HOSTS or host in ("127.0.0.1", "localhost", "::1")
+
+
+def _origin_ok(request: Request) -> bool:
+    """Ändernde Aufrufe nur von der eigenen Seite (Origin bzw. Referer muss zum Host passen)."""
+    from urllib.parse import urlparse
+    src = request.headers.get("origin") or request.headers.get("referer")
+    if not src:
+        return True   # Skripte/curl senden keinen Origin; Browser bei POST immer
+    if src == "null":
+        return False
+    return urlparse(src).netloc.lower() == (request.headers.get("host") or "").lower()
+
+
 @app.middleware("http")
 async def auth_mw(request: Request, call_next):
+    resp = await _auth_mw(request, call_next)
+    for k, v in SEC_HEADERS.items():
+        resp.headers.setdefault(k, v)
+    if request.url.path.startswith("/api/"):
+        resp.headers.setdefault("Cache-Control", "no-store")
+    return resp
+
+
+async def _auth_mw(request: Request, call_next):
     path, method = request.url.path, request.method
+    if not _host_ok(request):
+        return JSONResponse({"detail": "Unbekannter Hostname (ALLOWED_HOSTS)"}, status_code=400)
+    if method not in ("GET", "HEAD", "OPTIONS") and not _origin_ok(request):
+        return JSONResponse({"detail": "Anfrage von fremder Seite abgelehnt"}, status_code=403)
     if path in PUBLIC_PATHS or path.startswith("/static/"):
         return await call_next(request)
     user = await run_in_threadpool(_current_user, request)
     if user is None:
+        setup = not await run_in_threadpool(auth.auth_active)
         if path.startswith("/api/"):
-            return JSONResponse({"detail": "Bitte anmelden"}, status_code=401)
+            return JSONResponse({"detail": "Ersteinrichtung nötig" if setup else "Bitte anmelden", "setup": setup}, status_code=401)
         from urllib.parse import quote
-        return RedirectResponse("/login?next=" + quote(path), status_code=303)
+        return RedirectResponse("/einrichtung" if setup else "/login?next=" + quote(path), status_code=303)
     role = user["role"]
     if role == "betrachter" and not _match(VIEWER_OK, method, path):
         if path == "/":
@@ -160,9 +202,9 @@ async def auth_mw(request: Request, call_next):
         return JSONResponse({"detail": "Keine Berechtigung (Betrachter)"}, status_code=403)
     if role == "bearbeiter" and _match(ADMIN_ONLY, method, path):
         return JSONResponse({"detail": "Keine Berechtigung (nur Admin)"}, status_code=403)
-    # einfacher CSRF-Schutz: ändernde Aufrufe mit Sitzungs-Cookie brauchen den Kopf X-DC
-    if method not in ("GET", "HEAD", "OPTIONS") and user["source"] not in ("offen",) \
-            and not request.headers.get("authorization") and request.headers.get("x-dc") != "1":
+    # CSRF-Schutz: ändernde Aufrufe aus dem Browser brauchen den Kopf X-DC (fremde Seiten können ihn nicht setzen)
+    if method not in ("GET", "HEAD", "OPTIONS") and not request.headers.get("authorization") \
+            and request.headers.get("x-dc") != "1":
         return JSONResponse({"detail": "Anfrage abgelehnt (X-DC fehlt)"}, status_code=403)
     request.state.user = user
     resp = await call_next(request)
@@ -172,7 +214,52 @@ async def auth_mw(request: Request, call_next):
 
 
 def _user(request: Request):
-    return getattr(request.state, "user", None) or auth.anonymous_admin()
+    u = getattr(request.state, "user", None)
+    if u is None:
+        raise HTTPException(401, "Bitte anmelden")
+    return u
+
+
+# ---------- Ersteinrichtung ----------
+class SetupIn(BaseModel):
+    code: str
+    username: str
+    password: str
+    display: str = ""
+
+
+@app.post("/api/setup")
+async def api_setup(s_: SetupIn, request: Request):
+    """Ersten Admin anlegen. Nur solange es keinen Benutzer gibt, und nur mit dem Einrichtungscode aus dem Log."""
+    if await run_in_threadpool(auth.auth_active):
+        raise HTTPException(400, "Die Einrichtung ist bereits abgeschlossen – bitte anmelden")
+    key = f"setup:{_client_ip(request)}"
+    if auth.locked(key):
+        raise HTTPException(429, "Zu viele Fehlversuche. Bitte in 5 min erneut versuchen.")
+    if not auth.check_setup_code(s_.code):
+        auth.failed(key)
+        raise HTTPException(400, "Einrichtungscode falsch. Er steht im Protokoll (Log) des Collectors.")
+    name = s_.username.strip()
+    if not name or any(ch in name for ch in "\\/@ "):
+        raise HTTPException(400, "Benutzername ohne Leerzeichen, \\, / und @ eingeben")
+    if auth.pw_problem(s_.password):
+        raise HTTPException(400, auth.pw_problem(s_.password))
+    uid = auth.create_user({"username": name, "display": s_.display, "pw_hash": auth.hash_pw(s_.password), "role": "admin"})
+    auth.setup_done()
+    auth.audit(name, "Ersteinrichtung: Admin angelegt", _client_ip(request))
+    resp = JSONResponse({"ok": True})
+    resp.set_cookie(COOKIE, auth.new_session(uid), httponly=True, samesite="lax", max_age=int(auth.SESSION_S),
+                    secure=_is_https(request))
+    return resp
+
+
+def _is_https(request: Request) -> bool:
+    return request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
+
+
+@app.get("/einrichtung")
+def setup_page():
+    return FileResponse(os.path.join(STATIC, "einrichtung.html"), headers={"Cache-Control": "no-cache"})
 
 
 class LoginIn(BaseModel):
@@ -207,8 +294,7 @@ async def api_login(li: LoginIn, request: Request):
     tok = auth.new_session(u["id"])
     await run_in_threadpool(auth.audit, u["username"], "Anmeldung", ip)
     resp = JSONResponse({"ok": True, "role": u["role"], "home": "/ansicht" if u["role"] == "betrachter" else "/"})
-    secure = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
-    resp.set_cookie(COOKIE, tok, httponly=True, samesite="lax", secure=secure, max_age=int(auth.SESSION_S))
+    resp.set_cookie(COOKIE, tok, httponly=True, samesite="lax", secure=_is_https(request), max_age=int(auth.SESSION_S))
     return resp
 
 
@@ -261,7 +347,7 @@ def change_own_pw(p_: PwChange, request: Request):
     auth.update_user(u["id"], {"pw_hash": auth.hash_pw(p_.new)})
     tok = auth.new_session(u["id"])
     resp = JSONResponse({"ok": True})
-    resp.set_cookie(COOKIE, tok, httponly=True, samesite="lax", max_age=int(auth.SESSION_S))
+    resp.set_cookie(COOKIE, tok, httponly=True, samesite="lax", max_age=int(auth.SESSION_S), secure=_is_https(request))
     return resp
 
 
@@ -300,8 +386,8 @@ def users_create(u: UserIn, request: Request):
                             "role": u.role, "enabled": u.enabled, "views": u.views})
     out = {"id": uid, "login_required": first}
     resp = JSONResponse(out)
-    if first:  # wer gerade den ersten Admin anlegt, bleibt gleich angemeldet
-        resp.set_cookie(COOKIE, auth.new_session(uid), httponly=True, samesite="lax", max_age=int(auth.SESSION_S))
+    if first:
+        auth.setup_done()
     return resp
 
 
@@ -364,7 +450,10 @@ class LdapIn(BaseModel):
 def _ldap_merge(l: LdapIn):
     d = l.model_dump()
     if d["bind_password"] == SECRET:
-        d["bind_password"] = auth.ldap_settings().get("bind_password", "")
+        old = auth.ldap_settings()
+        if any(str(d.get(k, "")).strip() != str(old.get(k, "")).strip() for k in ("server", "security", "verify_tls")):
+            raise HTTPException(400, "Server bzw. Verschlüsselung geändert – bitte das Passwort des Dienstkontos neu eingeben")
+        d["bind_password"] = old.get("bind_password", "")
     if d["security"] not in ("ldaps", "starttls", "keine"):
         raise HTTPException(400, "Verschlüsselung: ldaps, starttls oder keine")
     if d["default_role"] not in ("", *auth.ROLES):
@@ -416,11 +505,12 @@ async def ldap_test(t: LdapTest):
 class WebAccess(BaseModel):
     enabled: bool = False
     port: int = PField(8090, ge=1, le=65535)
+    https: bool = True
 
 
 @app.get("/api/web-access")
 def web_access_get():
-    return {**{"enabled": False, "port": 8090}, **(store.get_setting("web_access", {}) or {}),
+    return {**{"enabled": False, "port": 8090, "https": True}, **(store.get_setting("web_access", {}) or {}),
             "windows": sys.platform == "win32"}
 
 
@@ -463,7 +553,7 @@ class VariableIn(BaseModel):
     write: dict[str, Any] = {}   # leer = wie Verbindung
 
 
-SECRET = "********"
+SECRET = secretutil.SECRET
 
 
 def _mask(conn):
@@ -488,7 +578,10 @@ def _mask_target(t):
 
 
 def _merge_secrets(new_params, old_params):
-    return {k: (old_params.get(k, "") if v == SECRET else v) for k, v in new_params.items()}
+    try:
+        return secretutil.merge(new_params, old_params)
+    except secretutil.SecretReuseError as e:
+        raise HTTPException(400, str(e))
 
 
 def _validate(c: ConnectionIn):
@@ -497,6 +590,18 @@ def _validate(c: ConnectionIn):
     for f in REGISTRY[c.type].connection_fields:
         if f.required and not str(c.params.get(f.key, "")).strip():
             raise HTTPException(400, f"Feld '{f.label}' fehlt")
+
+
+def _is_sql_source(conn_type: str) -> bool:
+    from .plugins._sql import SqlPlugin
+    cls = REGISTRY.get(conn_type)
+    return bool(cls and issubclass(cls, SqlPlugin))
+
+
+def _sql_guard(request: Request, conn_type: str):
+    """SQL-Abfragen als Quelle (beliebiges SQL mit den Rechten des DB-Benutzers) nur für Admins."""
+    if _is_sql_source(conn_type) and _user(request)["role"] != "admin":
+        raise HTTPException(403, "SQL-Abfragen als Quelle darf nur ein Admin anlegen oder ändern")
 
 
 def _conn_or_404(cid):
@@ -528,7 +633,8 @@ def connections():
 
 
 @app.post("/api/connections")
-def create_conn(c: ConnectionIn):
+def create_conn(c: ConnectionIn, request: Request):
+    _sql_guard(request, c.type)
     _validate(c)
     try:
         cid = store.create_connection(c.model_dump())
@@ -540,8 +646,10 @@ def create_conn(c: ConnectionIn):
 
 
 @app.put("/api/connections/{cid}")
-def update_conn(cid: int, c: ConnectionIn):
+def update_conn(cid: int, c: ConnectionIn, request: Request):
     old = _conn_or_404(cid)
+    _sql_guard(request, old["type"])
+    _sql_guard(request, c.type)
     _validate(c)
     data = c.model_dump()
     if "write" not in c.model_fields_set:
@@ -556,7 +664,10 @@ def update_conn(cid: int, c: ConnectionIn):
 
 
 @app.delete("/api/connections/{cid}")
-def delete_conn(cid: int):
+def delete_conn(cid: int, request: Request):
+    c = store.get_connection(cid)
+    if c:
+        _sql_guard(request, c["type"])
     manager.stop(cid)
     store.delete_connection(cid)
     return {"ok": True}
@@ -569,9 +680,11 @@ class ConnBulk(BaseModel):
 
 
 @app.post("/api/connections/bulk-update")
-def bulk_update_conns(b: ConnBulk):
+def bulk_update_conns(b: ConnBulk, request: Request):
     known = {c["id"]: c for c in store.list_connections()}
     ids = [i for i in b.ids if i in known]
+    for cid in ids:
+        _sql_guard(request, known[cid]["type"])
     for cid in ids:
         c = known[cid]
         if b.action == "delete":
@@ -644,8 +757,8 @@ async def browse_conn(cid: int):
 
 
 @app.post("/api/connections/{cid}/variables")
-def create_var(cid: int, v: VariableIn):
-    _conn_or_404(cid)
+def create_var(cid: int, v: VariableIn, request: Request):
+    _sql_guard(request, _conn_or_404(cid)["type"])
     try:
         vid = store.create_variable(cid, v.model_dump())
     except Exception as e:
@@ -655,8 +768,8 @@ def create_var(cid: int, v: VariableIn):
 
 
 @app.post("/api/connections/{cid}/variables/bulk")
-def create_vars_bulk(cid: int, items: list[VariableIn]):
-    _conn_or_404(cid)
+def create_vars_bulk(cid: int, items: list[VariableIn], request: Request):
+    _sql_guard(request, _conn_or_404(cid)["type"])
     created, skipped = 0, []
     for v in items:
         try:
@@ -669,10 +782,11 @@ def create_vars_bulk(cid: int, items: list[VariableIn]):
 
 
 @app.put("/api/variables/{vid}")
-def update_var(vid: int, v: VariableIn):
+def update_var(vid: int, v: VariableIn, request: Request):
     old = store.get_variable(vid)
     if not old:
         raise HTTPException(404)
+    _sql_guard(request, _conn_or_404(old["connection_id"])["type"])
     try:
         data = v.model_dump()
         if "write" not in v.model_fields_set:
@@ -692,8 +806,8 @@ class BulkUpdate(BaseModel):
 
 
 @app.post("/api/connections/{cid}/variables/bulk-update")
-def bulk_update_vars(cid: int, b: BulkUpdate):
-    _conn_or_404(cid)
+def bulk_update_vars(cid: int, b: BulkUpdate, request: Request):
+    _sql_guard(request, _conn_or_404(cid)["type"])
     own = {v["id"]: v for v in store.list_variables(cid)}
     ids = [i for i in b.ids if i in own]
     for vid in ids:
@@ -759,7 +873,11 @@ def _num(x, default=None):
 @app.post("/api/connections/{cid}/variables.csv")
 async def import_vars_csv(cid: int, request: Request):
     c = _conn_or_404(cid)
-    text = (await request.body()).decode("utf-8-sig", "replace")
+    _sql_guard(request, c["type"])
+    raw = await request.body()
+    if len(raw) > 5 * 1024 * 1024:
+        raise HTTPException(413, "CSV-Datei zu groß (max. 5 MB)")
+    text = raw.decode("utf-8-sig", "replace")
     if not text.strip():
         raise HTTPException(400, "Leere Datei")
     dialect = ";" if text.split("\n", 1)[0].count(";") >= text.split("\n", 1)[0].count(",") else ","
@@ -818,9 +936,10 @@ async def import_vars_csv(cid: int, request: Request):
 
 
 @app.delete("/api/variables/{vid}")
-def delete_var(vid: int):
+def delete_var(vid: int, request: Request):
     old = store.get_variable(vid)
     if old:
+        _sql_guard(request, _conn_or_404(old["connection_id"])["type"])
         store.delete_variable(vid)
         manager.restart_if_running(old["connection_id"])
     return {"ok": True}
@@ -1098,7 +1217,10 @@ def save_channel(ch: ChannelIn):
     _check_channel(ch)
     cfg = notify.get_cfg()
     old = next((c for c in cfg["channels"] if ch.id and c["id"] == ch.id), None)
-    new = notify.merge_channel(ch.model_dump(), old)
+    try:
+        new = notify.merge_channel(ch.model_dump(), old)
+    except secretutil.SecretReuseError as e:
+        raise HTTPException(400, str(e))
     cfg["channels"] = [c for c in cfg["channels"] if c["id"] != new["id"]] + [new]
     notify.save_cfg(cfg)
     return {"id": new["id"]}
@@ -1116,16 +1238,30 @@ def delete_channel(chid: str):
 async def test_channel(ch: ChannelIn):
     _check_channel(ch)
     old = next((c for c in notify.get_cfg()["channels"] if ch.id and c["id"] == ch.id), None)
-    full = notify.merge_channel(ch.model_dump(), old)
+    try:
+        full = notify.merge_channel(ch.model_dump(), old)
+    except secretutil.SecretReuseError as e:
+        raise HTTPException(400, str(e))
     res = await run_in_threadpool(notify.send, [full], "Datencollector: Testnachricht",
                                   "Wenn du das liest, funktioniert die Benachrichtigung. 👍")
     r = res.get(full["name"], "?")
     return {"ok": r == "ok", "result": r}
 
 
+def _strip_conn_secrets(c):
+    cls = REGISTRY.get(c["type"])
+    secret = {f.key for f in (cls.connection_fields if cls else []) if f.type == "password"} | {"password", "token", "headers"}
+    c["params"] = {k: v for k, v in c["params"].items() if k not in secret}
+    return c
+
+
 @app.get("/api/export")
 def export():
-    return JSONResponse(store.export_all(), headers={"Content-Disposition": "attachment; filename=datacollector-config.json"})
+    """Konfiguration ohne Passwörter, Tokens und HTTP-Header (die nach dem Import neu eingeben)."""
+    data = store.export_all()
+    data["connections"] = [_strip_conn_secrets(c) for c in data.get("connections", [])]
+    data["note"] = "Ohne Passwörter/Tokens – nach dem Import in den Verbindungen, Datenbanken und Kanälen neu eintragen."
+    return JSONResponse(data, headers={"Content-Disposition": "attachment; filename=datacollector-config.json"})
 
 
 @app.post("/api/import")

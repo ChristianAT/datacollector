@@ -77,6 +77,8 @@ CREATE TABLE IF NOT EXISTS audit (
 
 def _conn():
     os.makedirs(os.path.dirname(DB_PATH) or ".", exist_ok=True)
+    if os.name == "posix":
+        os.umask(0o077)   # neue Dateien (DB, Puffer, Zertifikate) nur für den eigenen Benutzer
     c = sqlite3.connect(DB_PATH, check_same_thread=False)
     c.row_factory = sqlite3.Row
     c.execute("PRAGMA foreign_keys=ON")
@@ -311,3 +313,18 @@ def import_all(data, replace=False):
                 v.pop("id", None)
                 v.pop("connection_id", None)
                 create_variable(cid, v)
+
+
+def secure_files():
+    """Konfiguration enthält Passwörter: nur für den eigenen Benutzer lesbar (Linux/Docker/Pi)."""
+    if os.name != "posix":
+        return
+    try:
+        os.chmod(os.path.dirname(os.path.abspath(DB_PATH)), 0o700)
+    except OSError:
+        pass
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        try:
+            os.chmod(DB_PATH + suffix, 0o600)
+        except OSError:
+            pass

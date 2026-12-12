@@ -13,7 +13,7 @@ import threading
 import time
 import uuid
 
-from .base import ConnectionPlugin, Field
+from .base import ConnectionPlugin, Field, safe_path
 
 _PATH_RE = re.compile(r"[^.\[\]]+|\[\d+\]")
 
@@ -87,6 +87,7 @@ class MqttPlugin(ConnectionPlugin):
         Field("username", "Benutzer"),
         Field("password", "Passwort", "password"),
         Field("tls", "TLS", "select", "aus", options=["aus", "an"], help="Meist Port 8883"),
+        Field("tls_ca", "CA-Zertifikat (Datei)", help="Nur bei eigener CA/selbstsigniertem Broker: PEM-Datei im Datenordner"),
         Field("client_id", "Client-ID", help="Leer = automatisch"),
         Field("qos", "QoS", "select", "0", options=["0", "1"]),
         Field("mode", "MQTT-Werte schreiben", "select", "jeder Zyklus",
@@ -121,7 +122,7 @@ class MqttPlugin(ConnectionPlugin):
         if p.get("username"):
             c.username_pw_set(p["username"], p.get("password") or None)
         if p.get("tls") == "an":
-            c.tls_set()
+            c.tls_set(ca_certs=safe_path(p["tls_ca"]) if p.get("tls_ca") else None)
         c.on_connect = self._on_connect
         c.on_disconnect = self._on_disconnect
         c.on_message = self._on_message

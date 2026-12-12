@@ -21,7 +21,7 @@ import time
 
 from . import store
 from .diskqueue import DiskQueue
-from .plugins.base import Field
+from .plugins.base import Field, safe_path
 
 log = logging.getLogger(__name__)
 MEM_MAX = 20_000          # so viele Datensätze bleiben höchstens im Speicher
@@ -163,7 +163,7 @@ from(bucket: {fs(self.params['bucket'].strip())})
                 raise RuntimeError(f"InfluxDB unter {cfg.get('url')} nicht erreichbar (Ping fehlgeschlagen)")
             version = c.version()
             token = (cfg.get("token") or "").strip()
-            hint = f"Token: {len(token)} Zeichen, beginnt mit '{token[:4]}…'" if token else "Token ist leer"
+            hint = f"Token: {len(token)} Zeichen" if token else "Token ist leer"
             bucket, org = cfg["bucket"].strip(), (cfg.get("org") or "").strip()
             try:
                 buckets = c.buckets_api().find_buckets(name=bucket, org=org or None).buckets or []
@@ -423,14 +423,17 @@ class PostgresTarget(SqlTarget):
     label = "PostgreSQL"
     description = "Eine Zeile pro Wert in der Tabelle (zeit UTC, measurement, verbindung, feld, wert_num, wert_text, tags)."
     default_port = 5432
-    fields_extra = [Field("sslmode", "SSL", "select", "prefer", options=["disable", "prefer", "require"])]
+    fields_extra = [Field("sslmode", "SSL", "select", "prefer", options=["disable", "prefer", "require", "verify-ca", "verify-full"],
+                          help="verify-full = Zertifikat und Servername prüfen (empfohlen)"),
+                    Field("ssl_ca", "CA-Zertifikat (Datei)", help="PEM-Datei im Datenordner, nur für verify-ca/verify-full mit eigener CA")]
 
     def _open(self):
         import psycopg
         p = self.params
         return psycopg.connect(host=p["host"], port=int(p.get("port") or 5432), dbname=p["database"],
                                user=p["user"], password=p.get("password") or "", connect_timeout=10,
-                               sslmode=p.get("sslmode") or "prefer")
+                               sslmode=p.get("sslmode") or "prefer",
+                               **({"sslrootcert": safe_path(p["ssl_ca"])} if p.get("ssl_ca") else {}))
 
     def _ts(self, ts_ms):
         return dt.datetime.fromtimestamp(ts_ms / 1000, tz=dt.timezone.utc)

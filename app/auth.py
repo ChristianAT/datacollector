@@ -130,7 +130,8 @@ def admin_count(exclude=None):
 
 
 def auth_active() -> bool:
-    """Anmeldung ist aktiv, sobald ein Benutzer existiert, WEBUI_PASSWORD gesetzt oder die Domänen-Anmeldung an ist."""
+    """Eingerichtet, sobald ein Benutzer existiert, WEBUI_PASSWORD gesetzt oder die Domänen-Anmeldung an ist.
+    Vorher ist die Oberfläche gesperrt (nur Ersteinrichtung mit Code bzw. das eigene Windows-Fenster)."""
     if ENV_PASS:
         return True
     with store._lock:
@@ -180,9 +181,51 @@ def env_admin():
             "source": "umgebung", "enabled": True, "views": [], "last_login": None}
 
 
-def anonymous_admin():
-    return {"id": 0, "username": "(ohne Anmeldung)", "display": "", "role": "admin", "source": "offen",
-            "enabled": True, "views": [], "last_login": None}
+# ---------- Ersteinrichtung ----------
+_SETUP_CODE = ""
+
+
+def setup_code_file() -> str:
+    return os.path.join(os.path.dirname(os.path.abspath(store.DB_PATH)), "EINRICHTUNGSCODE.txt")
+
+
+def announce_setup():
+    """Beim Start ohne Benutzer: Einrichtungscode erzeugen, ins Log und in eine Datei im Datenordner schreiben."""
+    global _SETUP_CODE
+    if auth_active():
+        try:
+            os.remove(setup_code_file())
+        except OSError:
+            pass
+        return
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    _SETUP_CODE = "-".join("".join(secrets.choice(alphabet) for _ in range(4)) for _ in range(3))
+    try:
+        fd = os.open(setup_code_file(), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(f"Einrichtungscode Datencollector: {_SETUP_CODE}\n"
+                    "Im Browser die Oberfläche öffnen, Code eingeben und den ersten Admin anlegen.\n"
+                    "Die Datei wird danach automatisch gelöscht.\n")
+    except OSError:
+        pass
+    log.warning("=" * 60)
+    log.warning("ERSTEINRICHTUNG: Noch kein Benutzer angelegt. Oberfläche im Browser öffnen,")
+    log.warning("diesen Einrichtungscode eingeben und den ersten Admin anlegen:  %s", _SETUP_CODE)
+    log.warning("=" * 60)
+
+
+def check_setup_code(code: str) -> bool:
+    c = (code or "").strip().upper().replace(" ", "")
+    return bool(_SETUP_CODE) and hmac.compare_digest(c, _SETUP_CODE)
+
+
+def setup_done():
+    global _SETUP_CODE
+    _SETUP_CODE = ""
+    try:
+        os.remove(setup_code_file())
+    except OSError:
+        pass
 
 
 def local_window_admin():

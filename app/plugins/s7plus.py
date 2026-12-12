@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 import threading
 
-from .base import ConnectionPlugin, Field
+from .base import ConnectionPlugin, Field, safe_path
 from . import _s7common as s7c
 
 log = logging.getLogger(__name__)
@@ -26,7 +26,7 @@ class S7PlusPlugin(ConnectionPlugin):
         Field("port", "Port", "number", 102),
         Field("tls", "TLS", "select", "auto", options=["auto", "an", "aus"],
               help="S7-1200 G2: 'auto' oder 'an'. Ältere 1200 ohne TLS: 'aus'."),
-        Field("tls_ca", "CA-/SPS-Zertifikat (PEM-Pfad im Container)", help="Optional. Leer = Zertifikat nicht prüfen (wie 'Trust on first use')."),
+        Field("tls_ca", "CA-/SPS-Zertifikat (PEM-Pfad im Container)", help="Optional, im Datenordner. Leer = Zertifikat wird beim ersten Verbinden gemerkt und danach geprüft (Trust on first use)."),
         Field("tls_fingerprint", "Zertifikat-Fingerprint (SHA-256)", help="Optional statt CA-Datei."),
         Field("password", "Passwort Zugriffsschutz / Legitimation", "password",
               help="Nur wenn in der CPU ein Schutzlevel mit Passwort aktiv ist."),
@@ -53,15 +53,44 @@ class S7PlusPlugin(ConnectionPlugin):
         kwargs = dict(port=int(p.get("port") or 102), use_tls=tls,
                       timeout=float(p.get("timeout") or 5))
         if p.get("tls_ca"):
-            kwargs["tls_ca"] = p["tls_ca"]
+            kwargs["tls_ca"] = safe_path(p["tls_ca"])
         if p.get("tls_fingerprint"):
             kwargs["tls_cert_fingerprint"] = p["tls_fingerprint"]
         if p.get("password") and not p.get("username"):
             kwargs["password"] = p["password"]
         c.connect(p["host"], **kwargs)
+        if not p.get("tls_ca") and not p.get("tls_fingerprint"):
+            self._trust_on_first_use(c, p)
         if p.get("password") and p.get("username"):
             c.authenticate(p["password"], username=p["username"])
         self.client = c
+
+    @staticmethod
+    def _trust_on_first_use(c, p):
+        """Ohne CA/Fingerprint: Zertifikat beim ersten Verbinden merken, danach Abweichungen ablehnen."""
+        from .. import store
+        try:
+            fp = c.peer_certificate_fingerprint()
+        except Exception:
+            fp = None
+        fp = fp.hex() if fp else ""
+        key = f"{p['host']}:{int(p.get('port') or 102)}"
+        known = store.get_setting("s7_tofu", {}) or {}
+        if key not in known:
+            if fp:
+                known[key] = fp
+                store.set_setting("s7_tofu", known)
+            return
+        if known[key] != fp:
+            try:
+                c.disconnect()
+            except Exception:
+                pass
+            raise ConnectionError(
+                ("Die SPS meldet sich ohne TLS, beim ersten Verbinden lief TLS. " if not fp else
+                 "Das TLS-Zertifikat der SPS hat sich geändert (möglicher Angriff oder neue SPS/Firmware). ")
+                + f"Gemerkt: {known[key]}" + (f", jetzt: {fp}" if fp else "")
+                + ". Wenn die Änderung gewollt ist, den neuen Fingerprint im Feld „Zertifikat-Fingerprint“ eintragen.")
 
     def disconnect(self):
         if self.client is not None:

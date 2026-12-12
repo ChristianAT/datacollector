@@ -18,6 +18,7 @@ import socket
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 
 APP_NAME = "Datencollector"
@@ -121,7 +122,13 @@ def start_network_server(internal_port: int, internal_host: str = "127.0.0.1"):
         if not port_free(port):
             logging.error("Web-Zugang: Port %s ist belegt", port)
             return None
-        config = uvicorn.Config(app, host="0.0.0.0", port=port, log_config=None, access_log=False, lifespan="off")
+        kw = {}
+        if cfg.get("https", True):
+            from app.run import self_signed
+            d = os.path.join(os.path.dirname(os.path.abspath(os.environ["COLLECTOR_DB"])), "tls")
+            cert, key = self_signed(os.path.join(d, "cert.pem"), os.path.join(d, "key.pem"))
+            kw = {"ssl_certfile": cert, "ssl_keyfile": key}
+        config = uvicorn.Config(app, host="0.0.0.0", port=port, log_config=None, access_log=False, lifespan="off", **kw)
         server = uvicorn.Server(config)
         threading.Thread(target=server.run, name="uvicorn-netz", daemon=True).start()
         logging.info("Web-Zugang im Netzwerk auf Port %s", port)
@@ -375,12 +382,22 @@ def main():
 
     if args.selftest:
         import json
-        with urllib.request.urlopen(url + "/api/plugins", timeout=5) as r:
+        def get(path):
+            req = urllib.request.Request(url + path, headers={"Cookie": f"dc_local={local_token}"})
+            return urllib.request.urlopen(req, timeout=5)
+        with get("/api/plugins") as r:
             plugins = sorted(p["type_id"] for p in json.load(r))
-        with urllib.request.urlopen(url + "/api/target-types", timeout=5) as r:
+        with get("/api/target-types") as r:
             ttypes = sorted(t["type_id"] for t in json.load(r))
-        with urllib.request.urlopen(url + "/", timeout=5) as r:
+        with get("/") as r:
             ok_ui = b"Datencollector" in r.read()
+        # ohne Anmeldung muss die API gesperrt sein
+        try:
+            urllib.request.urlopen(url + "/api/connections", timeout=5)
+            ok_auth = False
+        except urllib.error.HTTPError as e:
+            ok_auth = e.code == 401
+        print("Zugriffsschutz:", ok_auth)
         try:
             import webview, pystray  # noqa: F401  (prüfen, dass GUI-Teile im Paket sind)
             ok_gui = True
@@ -411,7 +428,7 @@ def main():
         need = {"s7plus", "s7putget", "modbus_tcp", "mqtt", "opcua", "simulator", "mssql", "mariadb", "postgres",
                 "http_json", "shelly", "tasmota", "homeassistant", "ipsymcon",
                 "modbus_rtu", "snmp", "sml_d0", "tasmota_meter", "aiontheedge", "fronius_api", "evcc", "keba", "goe"}
-        return 0 if need <= set(plugins) and len(ttypes) == 4 and ok_ui and ok_gui and ok_drivers else 2
+        return 0 if need <= set(plugins) and len(ttypes) == 4 and ok_ui and ok_gui and ok_drivers and ok_auth else 2
 
     if args.no_window:
         try:

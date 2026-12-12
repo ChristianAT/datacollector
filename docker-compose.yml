@@ -12,6 +12,15 @@ services:
     #   - /dev/ttyUSB0:/dev/ttyUSB0
     environment:
       - TZ=Europe/Vienna
+      # läuft als Benutzer/Gruppe (Standard 99/100 = Unraid nobody/users)
+      # - PUID=99
+      # - PGID=100
+      # optional: HTTPS (selbstsigniert) bzw. eigenes Zertifikat
+      # - HTTPS=1
+      # - TLS_CERT=/data/cert.pem
+      # - TLS_KEY=/data/key.pem
+      # optional: nur diese Hostnamen annehmen
+      # - ALLOWED_HOSTS=collector.firma.local,192.168.178.60
       # optional: Notfall-Zugang als Admin (Benutzer werden in der WebUI verwaltet)
       # - WEBUI_USER=admin
       # - WEBUI_PASSWORD=geheim

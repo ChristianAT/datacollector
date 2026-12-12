@@ -68,3 +68,17 @@ class ConnectionPlugin(ABC):
             "variable_fields": [f.to_dict() for f in cls.variable_fields],
             "supports_browse": cls.supports_browse,
         }
+
+
+def safe_path(path: str) -> str:
+    """Pfad zu einer Zertifikats-/Schlüsseldatei nur aus erlaubten Ordnern zulassen
+    (Datenordner, /certs, /etc/ssl), damit über Einstellungen keine beliebigen Dateien gelesen werden."""
+    import os
+    p = os.path.realpath(os.path.expanduser(str(path).strip()))
+    data = os.path.dirname(os.path.realpath(os.environ.get("COLLECTOR_DB", "/data/collector.db")))
+    allowed = [data, "/certs", "/etc/ssl", "/usr/local/share/ca-certificates"]
+    if not any(p == a or p.startswith(a.rstrip(os.sep) + os.sep) for a in allowed):
+        raise ValueError(f"Zertifikatsdateien bitte in den Datenordner legen ({data})")
+    if not os.path.isfile(p):
+        raise ValueError(f"Datei nicht gefunden: {p}")
+    return p

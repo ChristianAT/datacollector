@@ -15,5 +15,8 @@
   <Config Name="TZ" Target="TZ" Default="Europe/Vienna" Description="Zeitzone" Type="Variable" Display="advanced" Required="false" Mask="false">Europe/Vienna</Config>
   <Config Name="WebUI Benutzer" Target="WEBUI_USER" Default="admin" Description="Notfall-Admin (Benutzer werden in der WebUI unter Benutzer verwaltet)" Type="Variable" Display="always" Required="false" Mask="false">admin</Config>
   <Config Name="WebUI Passwort" Target="WEBUI_PASSWORD" Default="" Description="Notfall-Passwort, leer = aus. Normale Benutzer im Reiter Benutzer anlegen." Type="Variable" Display="always" Required="false" Mask="true"></Config>
+  <Config Name="HTTPS" Target="HTTPS" Default="0" Description="1 = HTTPS mit selbstsigniertem Zertifikat (in appdata/tls). Dann https://IP:Port aufrufen." Type="Variable" Display="always" Required="false" Mask="false">0</Config>
+  <Config Name="PUID" Target="PUID" Default="99" Description="Benutzer-ID, unter der der Collector läuft (Unraid nobody)" Type="Variable" Display="advanced" Required="false" Mask="false">99</Config>
+  <Config Name="PGID" Target="PGID" Default="100" Description="Gruppen-ID (Unraid users)" Type="Variable" Display="advanced" Required="false" Mask="false">100</Config>
   <Config Name="Log-Level" Target="LOG_LEVEL" Default="INFO" Description="DEBUG, INFO, WARNING" Type="Variable" Display="advanced" Required="false" Mask="false">INFO</Config>
 </Container>

@@ -22,7 +22,7 @@
   <div class="row usermenu"><span id="who" class="muted"></span>
     <button id="pwBtn" class="hidden">Passwort ändern</button><button id="logoutBtn" class="hidden">Abmelden</button></div>
 </header>
-<div id="noAuthBanner" class="banner hidden">Keine Anmeldung eingerichtet – jeder im Netzwerk kann alles ändern.
+<div id="noAuthBanner" class="banner hidden">Noch kein Benutzer angelegt – im Browser ist die Oberfläche gesperrt, bis ein Admin existiert.
   <a href="#" id="noAuthGo">Jetzt einen Admin-Benutzer anlegen</a></div>
 
 <main>
@@ -155,9 +155,10 @@
         <form id="webAccessForm" class="row">
           <label class="inline"><input type="checkbox" name="enabled"> Im Netzwerk erreichbar</label>
           <label class="inline">Port <input name="port" type="number" min="1" max="65535" style="width:90px"></label>
+          <label class="inline"><input type="checkbox" name="https"> HTTPS (selbstsigniertes Zertifikat)</label>
           <button class="primary">Speichern</button>
         </form>
-        <p class="help">Danach ist die Oberfläche unter <code>http://&lt;dieser-rechner&gt;:&lt;port&gt;</code> erreichbar (Betrachter: <code>/ansicht</code>). Wirksam nach Neustart des Programms bzw. Dienstes. Windows-Firewall freigeben (als Administrator): <code id="fwCmd"></code></p>
+        <p class="help">Danach ist die Oberfläche unter <code>https://&lt;dieser-rechner&gt;:&lt;port&gt;</code> (bzw. http:// ohne HTTPS; beim selbstsignierten Zertifikat einmal die Browser-Warnung bestätigen) erreichbar (Betrachter: <code>/ansicht</code>). Wirksam nach Neustart des Programms bzw. Dienstes. Windows-Firewall freigeben (als Administrator): <code id="fwCmd"></code></p>
         <pre class="result" id="webAccessResult"></pre>
       </div>
       <div class="card">

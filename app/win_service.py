@@ -118,12 +118,39 @@ def _grant_folder(account: str, folder: str):
     subprocess.run(["icacls", folder, "/grant", f"{account}:(OI)(CI)M", "/T", "/Q"], capture_output=True)
 
 
+def _lock_down_folder(folder: str):
+    """Datenordner enthält Passwörter: nur SYSTEM und Administratoren (Vererbung von ProgramData entfernen,
+    sonst dürfen alle lokalen Benutzer lesen). SIDs statt Namen, damit es auch auf deutschem Windows klappt."""
+    r = subprocess.run(["icacls", folder, "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F",
+                        "*S-1-5-32-544:(OI)(CI)F", "/T", "/Q"], capture_output=True)
+    if r.returncode != 0:
+        raise RuntimeError("Rechte für den Datenordner konnten nicht gesetzt werden: "
+                           + (r.stdout or r.stderr or b"").decode("cp850", "replace").strip())
+
+
+def program_dir() -> str:
+    return os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "Datencollector")
+
+
+def _install_exe() -> str:
+    """Die EXE nach %ProgramFiles%\\Datencollector kopieren und den Dienst von dort starten.
+    Dort dürfen normale Benutzer nichts ändern – sonst könnte jemand die EXE austauschen und bekäme beim
+    nächsten Dienststart SYSTEM-Rechte."""
+    import shutil
+    src = os.path.abspath(sys.executable)
+    d = program_dir()
+    os.makedirs(d, exist_ok=True)
+    dst = os.path.join(d, "Datencollector.exe")
+    if os.path.normcase(src) != os.path.normcase(dst):
+        shutil.copy2(src, dst)
+    return dst
+
+
 def install(port: int = DEFAULT_PORT, host: str = "127.0.0.1", user: str | None = None,
             password: str | None = None) -> str:
     import win32service
     import win32serviceutil
     cls = _service_class()
-    exe = sys.executable
     if not getattr(sys, "frozen", False):
         raise RuntimeError("Dienst-Installation nur mit der fertigen Datencollector.exe")
     try:
@@ -134,6 +161,8 @@ def install(port: int = DEFAULT_PORT, host: str = "127.0.0.1", user: str | None 
         win32serviceutil.RemoveService(SERVICE_NAME)
     except Exception:
         pass
+    exe = _install_exe()
+    _lock_down_folder(service_data_dir())
     if user:
         # Domänenkonto (DOMÄNE\\konto), lokales Konto (.\\konto) oder gMSA (DOMÄNE\\gmsa$ ohne Passwort)
         _grant_logon_as_service(user)
@@ -148,7 +177,7 @@ def install(port: int = DEFAULT_PORT, host: str = "127.0.0.1", user: str | None 
                     "actions=", "restart/5000/restart/5000/restart/30000"], capture_output=True)
     win32serviceutil.StartService(SERVICE_NAME)
     return (f"Dienst '{SERVICE_NAME}' installiert und gestartet (Port {port}, {host}, "
-            f"Konto: {user or 'LocalSystem'}).")
+            f"Konto: {user or 'LocalSystem'}).\nProgramm: {exe}")
 
 
 def remove() -> str:

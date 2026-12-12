@@ -144,8 +144,11 @@ def masked_cfg() -> dict:
 
 
 def merge_channel(new: dict, old: dict | None) -> dict:
+    from .secretutil import ADDRESS_KEYS, SecretReuseError, merge
     old_p = (old or {}).get("params", {})
-    new["params"] = {k: (old_p.get(k, "") if v == SECRET else v) for k, v in new.get("params", {}).items()}
+    if old and new.get("type") != old.get("type") and SECRET in new.get("params", {}).values():
+        raise SecretReuseError("Kanaltyp geändert – bitte Passwort/Token neu eingeben")
+    new["params"] = merge(new.get("params", {}), old_p, ADDRESS_KEYS | {"smtp_host", "to_addr", "chat_id", "user_key"})
     if not new.get("id"):
         new["id"] = uuid.uuid4().hex[:8]
     return new

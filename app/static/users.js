@@ -91,14 +91,14 @@
     const d = await api("/api/web-access");
     $("#webAccessCard").classList.toggle("hidden", !d.windows);
     const f = $("#webAccessForm");
-    f.elements.enabled.checked = d.enabled; f.elements.port.value = d.port;
+    f.elements.enabled.checked = d.enabled; f.elements.port.value = d.port; f.elements.https.checked = d.https;
     $("#fwCmd").textContent = `netsh advfirewall firewall add rule name="Datencollector" dir=in action=allow protocol=TCP localport=${d.port}`;
   }
   $("#webAccessForm").onsubmit = async e => {
     e.preventDefault();
     const f = e.target;
     try {
-      await api("/api/web-access", {method: "PUT", body: {enabled: f.elements.enabled.checked, port: +f.elements.port.value}});
+      await api("/api/web-access", {method: "PUT", body: {enabled: f.elements.enabled.checked, port: +f.elements.port.value, https: f.elements.https.checked}});
       $("#webAccessResult").textContent = "Gespeichert ✓ – wirksam nach Neustart des Programms (Infobereich → Beenden, neu öffnen) bzw. des Dienstes.";
       loadWebAccess();
     } catch (err) { $("#webAccessResult").textContent = "Fehler: " + err.message; }

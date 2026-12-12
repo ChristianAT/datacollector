@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ersteinrichtung – Datencollector</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="loginpage">
+<form id="setupForm" class="card loginbox">
+  <h1>Datencollector einrichten</h1>
+  <p class="help">Es ist noch kein Benutzer angelegt. Den <b>Einrichtungscode</b> findest du im Protokoll des Collectors
+    (Unraid: Docker → Datencollector → Logs; Raspberry Pi: <code>journalctl -u datacollector</code>) oder in der Datei
+    <code>EINRICHTUNGSCODE.txt</code> im Datenordner.</p>
+  <label>Einrichtungscode<input name="code" autocomplete="off" placeholder="XXXX-XXXX-XXXX" required autofocus></label>
+  <label>Benutzername (Admin)<input name="username" autocomplete="username" required></label>
+  <label>Anzeigename<input name="display"></label>
+  <label>Passwort<input name="password" type="password" autocomplete="new-password" minlength="8" required></label>
+  <label>Passwort wiederholen<input name="password2" type="password" autocomplete="new-password" required></label>
+  <button class="primary wide">Admin anlegen</button>
+  <p class="error" id="setupErr"></p>
+</form>
+<script src="/static/einrichtung.js"></script>
+</body>
+</html>

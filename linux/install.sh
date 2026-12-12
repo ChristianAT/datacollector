@@ -37,7 +37,7 @@ mkdir -p "$INSTALL_DIR" "$DATA_DIR"
 
 echo "==> Programm herunterladen ($REPO@$BRANCH)"
 TMP=$(mktemp -d)
-curl -fsSL "https://codeload.github.com/$REPO/tar.gz/refs/heads/$BRANCH" | tar -xz -C "$TMP" --strip-components=1
+curl -fsSL "https://codeload.github.com/$REPO/tar.gz/$BRANCH" | tar -xz -C "$TMP" --strip-components=1
 rm -rf "$INSTALL_DIR/app.new"
 cp -r "$TMP/app" "$INSTALL_DIR/app.new"
 cp "$TMP/requirements.txt" "$INSTALL_DIR/requirements.txt"
@@ -52,6 +52,7 @@ rm -rf "$INSTALL_DIR/app.old"
 [ -d "$INSTALL_DIR/app" ] && mv "$INSTALL_DIR/app" "$INSTALL_DIR/app.old"
 mv "$INSTALL_DIR/app.new" "$INSTALL_DIR/app"
 chown -R "$SERVICE_USER:$SERVICE_USER" "$DATA_DIR"
+chmod 750 "$DATA_DIR"
 
 echo "==> Dienst einrichten"
 if [ -f /etc/default/datacollector ]; then
@@ -62,11 +63,16 @@ else
 PORT=$PORT
 TZ=$(cat /etc/timezone 2>/dev/null || echo Europe/Vienna)
 LOG_LEVEL=INFO
+# HTTPS mit selbstsigniertem Zertifikat (1 = an). Eigenes Zertifikat: TLS_CERT=/pfad/cert.pem TLS_KEY=/pfad/key.pem
+HTTPS=0
 # Notfall-Zugang als Admin (leer = aus). Benutzer werden in der WebUI unter „Benutzer“ verwaltet.
 WEBUI_USER=admin
 WEBUI_PASSWORD=
 CONF
 fi
+# enthält ggf. das Notfall-Passwort: nur root und der Dienst dürfen lesen
+chown "root:$SERVICE_USER" /etc/default/datacollector
+chmod 640 /etc/default/datacollector
 
 cat > /etc/systemd/system/datacollector.service <<UNIT
 [Unit]
@@ -80,9 +86,21 @@ User=$SERVICE_USER
 WorkingDirectory=$INSTALL_DIR
 Environment=COLLECTOR_DB=$DATA_DIR/collector.db
 EnvironmentFile=/etc/default/datacollector
-ExecStart=$INSTALL_DIR/venv/bin/uvicorn app.main:app --host 0.0.0.0 --port \${PORT} --no-access-log
+ExecStart=$INSTALL_DIR/venv/bin/python -m app.run
 Restart=always
 RestartSec=5
+# Härtung
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=$DATA_DIR
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+UMask=0077
 
 [Install]
 WantedBy=multi-user.target
@@ -95,7 +113,7 @@ if command -v systemctl >/dev/null && [ -d /run/systemd/system ]; then
   sleep 3
   systemctl is-active --quiet datacollector && STATE="läuft" || STATE="FEHLER – siehe: journalctl -u datacollector -n 50"
 else
-  STATE="systemd nicht verfügbar – manuell starten: $INSTALL_DIR/venv/bin/uvicorn app.main:app --host 0.0.0.0 --port $PORT"
+  STATE="systemd nicht verfügbar – manuell starten: cd $INSTALL_DIR && COLLECTOR_DB=$DATA_DIR/collector.db PORT=$PORT venv/bin/python -m app.run"
 fi
 
 IP=$(hostname -I 2>/dev/null | awk '{print $1}')
@@ -103,6 +121,8 @@ echo
 echo "Fertig. Dienst: $STATE"
 echo "WebUI: http://${IP:-<ip>}:$PORT"
 echo "Daten: $DATA_DIR   Einstellungen: /etc/default/datacollector"
+sleep 2
+[ -f "$DATA_DIR/EINRICHTUNGSCODE.txt" ] && echo && head -1 "$DATA_DIR/EINRICHTUNGSCODE.txt" && echo "→ im Browser öffnen, Code eingeben und den ersten Admin anlegen."
 echo "Update: diesen Befehl einfach erneut ausführen. Deinstallieren: sudo bash $INSTALL_DIR/uninstall.sh"
 cat > "$INSTALL_DIR/uninstall.sh" <<UN
 #!/bin/bash

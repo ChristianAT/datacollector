@@ -37,8 +37,8 @@ Bei jedem Push auf `main` baut GitHub Actions das Image `ghcr.io/badfrog18/datac
    wget -O /boot/config/plugins/dockerMan/templates-user/my-Datencollector.xml \
      https://raw.githubusercontent.com/badfrog18/datacollector/main/unraid/datacollector.xml
    ```
-2. Unraid: **Docker → Container hinzufügen → Vorlage „Datencollector“**. Port (Standard 8090) setzen, anwenden. Danach in der WebUI im Reiter **Benutzer** den ersten Admin anlegen (siehe *Benutzer und Anmeldung*). Das Feld *WebUI Passwort* der Vorlage ist nur noch ein Notfall-Zugang und kann leer bleiben.
-3. WebUI öffnen: `http://<unraid-ip>:8090`
+2. Unraid: **Docker → Container hinzufügen → Vorlage „Datencollector“**. Port (Standard 8090) setzen, anwenden. Das Feld *WebUI Passwort* der Vorlage ist nur noch ein Notfall-Zugang und kann leer bleiben.
+3. WebUI öffnen: `http://<unraid-ip>:8090`. Beim ersten Start fragt sie nach dem **Einrichtungscode**: Er steht im Container-Log (Docker → Datencollector → *Logs*, Zeile „ERSTEINRICHTUNG“) und in `/mnt/user/appdata/datacollector/EINRICHTUNGSCODE.txt`. Code eingeben und den ersten Admin anlegen.
 
 **Update:** In Unraid im Docker-Reiter „Nach Updates suchen“ und beim Container „Update anwenden“ klicken (oder „Aktualisierung erzwingen“). Danach die Weboberfläche mit Strg+F5 neu laden. Die Konfiguration bleibt in `/mnt/user/appdata/datacollector`. Die laufende Version steht unter `http://<unraid-ip>:8090/api/status`.
 
@@ -117,12 +117,12 @@ Betrachter melden sich im Browser an und landen auf **`/ansicht`**: links die fr
 
 ## Benutzer und Anmeldung
 
-Gilt für alle Versionen (Docker/Unraid, Raspberry Pi, Windows). Solange kein Benutzer angelegt ist, ist die Oberfläche **ohne Anmeldung** offen (gelber Hinweis oben). Im Reiter **Benutzer** den ersten Benutzer anlegen – er muss **Admin** sein; ab dann ist die Anmeldung aktiv.
+Gilt für alle Versionen (Docker/Unraid, Raspberry Pi, Windows). Die Oberfläche ist **nie ohne Anmeldung** erreichbar. Beim ersten Start legt man auf der Seite **Ersteinrichtung** mit dem **Einrichtungscode** den ersten Admin an. Der Code steht im Protokoll (Docker-Log, `journalctl -u datacollector`) und in `EINRICHTUNGSCODE.txt` im Datenordner; er gilt nur bis zur Einrichtung. Das Windows-Fenster ist automatisch angemeldet, dort den ersten Admin im Reiter **Benutzer** anlegen. Bestehende Installationen mit `WEBUI_PASSWORD` melden sich einfach mit diesem Benutzer/Passwort an.
 
 | Rolle | darf |
 |---|---|
 | **Admin** | alles: Verbindungen, Variablen, Datenbanken, Benachrichtigung, Sicherung, Benutzer, Domänen-Anmeldung |
-| **Bearbeiter** | Verbindungen, Variablen, Verlauf und Ansichten (keine Datenbanken, Benachrichtigung, Sicherung, Benutzer) |
+| **Bearbeiter** | Verbindungen, Variablen, Verlauf und Ansichten (keine Datenbanken, Benachrichtigung, Sicherung, Benutzer und keine SQL-Abfragen als Quelle) |
 | **Betrachter** | nur die freigegebenen Ansichten unter `/ansicht`, Zeitraum frei wählbar |
 
 * Benutzer anlegen, sperren, Passwort zurücksetzen, Rolle ändern; jeder kann sein eigenes Passwort ändern (mind. 8 Zeichen). Passwörter werden nur als Hash gespeichert (PBKDF2).
@@ -134,7 +134,7 @@ Gilt für alle Versionen (Docker/Unraid, Raspberry Pi, Windows). Solange kein Be
   * Docker: `docker exec datacollector python -m app.auth set-password <benutzer> <neues-passwort>`
   * Raspberry Pi: `sudo -u datacollector env COLLECTOR_DB=/var/lib/datacollector/collector.db /opt/datacollector/venv/bin/python -m app.auth set-password <benutzer> <neues-passwort>` (im Ordner `/opt/datacollector`)
   * Windows: `Datencollector.exe --set-password <benutzer> <neues-passwort>` (beim Dienst als Administrator)
-* Für den Zugriff aus dem Internet einen Reverse-Proxy mit HTTPS davorschalten (z. B. Nginx Proxy Manager/SWAG auf Unraid); die Anmeldung erkennt HTTPS und setzt das Cookie dann *secure*.
+* Für den Zugriff aus dem Internet einen Reverse-Proxy mit HTTPS davorschalten (z. B. Nginx Proxy Manager/SWAG auf Unraid) oder HTTPS direkt einschalten (siehe *Sicherheit*).
 
 ### Anmeldung mit Domänenkonto (Active Directory)
 
@@ -160,7 +160,7 @@ Ist eine gestartete Verbindung oder eine aktive Datenbank länger als die einges
 * Ist ein Zugriffsschutz/Passwort oder die lokale Benutzerverwaltung aktiv, Passwort (und ggf. Benutzer mit HMI-Zugriffsrecht) in der Verbindung eintragen.
 * **Fallback PUT/GET:** In den CPU-Eigenschaften „Zugriff über PUT/GET-Kommunikation durch entfernten Partner erlauben“ aktivieren, betroffene DBs auf „nicht optimiert“ stellen, Verbindungstyp *Siemens S7 (PUT/GET, klassisch)*, Rack 0 / Slot 1.
 
-Zertifikatsprüfung: Ohne CA-Datei bzw. Fingerprint wird das SPS-Zertifikat nicht geprüft (Verbindung trotzdem verschlüsselt). Wer prüfen will, legt das exportierte SPS-Zertifikat in `/mnt/user/appdata/datacollector/` ab und trägt `/data/<datei>.pem` als CA ein.
+Zertifikatsprüfung: Ohne CA-Datei bzw. Fingerprint merkt sich der Collector das TLS-Zertifikat der SPS beim ersten Verbinden (*Trust on first use*). Ändert es sich später oder meldet sich die SPS plötzlich ohne TLS, wird die Verbindung abgelehnt und die Fehlermeldung nennt den neuen Fingerprint. War die Änderung gewollt (neue SPS, neue Firmware), diesen Fingerprint im Feld *Zertifikat-Fingerprint* eintragen. Alternativ das exportierte SPS-Zertifikat in den Datenordner legen (`/mnt/user/appdata/datacollector/`) und `/data/<datei>.pem` als CA eintragen.
 
 ## Modbus TCP
 
@@ -204,6 +204,7 @@ Eigene Variablen können zwei neue Felder nutzen: **Skalierungsregister (SunSpec
 * Variable: Topic (Wildcards `+`/`#` erlaubt, dann zählt die neueste passende Nachricht), optional JSON-Pfad (`ENERGY.Power`, `sensors[0].value`), Datentyp auto/zahl/bool/text. `ON/OFF`, `true/false`, `ein/aus` werden zu bool.
 * **Variablen suchen** lauscht 5 s auf dem Topic-Filter der Verbindung (Standard `#`) und listet alle Topics bzw. JSON-Felder mit aktuellem Wert zum Anhaken.
 * „Max. Alter“ verhindert, dass alte (z. B. retained) Werte endlos weitergeschrieben werden, wenn ein Gerät offline ist.
+* TLS: Broker-Zertifikat wird geprüft. Bei eigener CA/selbstsigniertem Broker die CA als PEM in den Datenordner legen und unter *CA-Zertifikat* eintragen (z. B. `/data/mqtt-ca.pem`).
 
 ## OPC UA
 
@@ -291,7 +292,7 @@ Universeller Adapter für alles, was Werte als JSON über HTTP liefert (Wechselr
 
 ## SQL als Quelle
 
-Zusätzlich können MSSQL/MariaDB/PostgreSQL auch als **Verbindung** (Quelle) angelegt werden: jede Variable ist eine `SELECT`-Abfrage, die erste Zeile wird gelesen (mehrere Spalten = mehrere Felder). Schreibende Befehle werden abgelehnt, die Transaktion wird immer zurückgerollt.
+Zusätzlich können MSSQL/MariaDB/PostgreSQL auch als **Verbindung** (Quelle) angelegt werden: jede Variable ist eine `SELECT`-Abfrage, die erste Zeile wird gelesen (mehrere Spalten = mehrere Felder). Erlaubt ist nur eine einzelne Leseabfrage (`SELECT`/`WITH`, kein `;`, keine Befehle wie `EXEC`, `INTO`, `DELETE`); PostgreSQL und MariaDB werden zusätzlich im Nur-Lese-Modus verbunden, die Transaktion wird immer zurückgerollt. Trotzdem gilt: **einen Datenbank-Benutzer nur mit Leserechten verwenden** (MSSQL z. B. `db_datareader`), denn die Prüfung ist nur eine Hilfe gegen Versehen. SQL-Quellen kann nur ein **Admin** anlegen und ändern.
 
 ## Raspberry Pi / Linux
 
@@ -322,7 +323,7 @@ docker run -d --name datacollector --restart unless-stopped -p 8090:8080 -v /opt
 * Starten per Doppelklick. Die Oberfläche öffnet sich in einem eigenen Fenster (Edge WebView2, in Windows 11 enthalten).
 * **Fenster schließen = weiter im Infobereich** (Symbol rechts unten), das Sammeln läuft weiter. Beenden: Rechtsklick auf das Symbol → *Beenden*.
 * Tray-Menü: *Öffnen*, *Mit Windows starten* (Autostart, startet minimiert), *Als Windows-Dienst einrichten …*, *Datenordner öffnen*, *Beenden*.
-* Daten und Log: `%LOCALAPPDATA%\Datencollector` (`collector.db`, `datacollector.log`). Eine Konfiguration aus dem Docker-Container lässt sich über *Sicherung → Export/Import* übernehmen.
+* Daten und Log: `%LOCALAPPDATA%\Datencollector` (`collector.db`, `datacollector.log`). Eine Konfiguration aus dem Docker-Container lässt sich über *Sicherung → Export/Import* übernehmen (Passwörter danach neu eintragen).
 * Der interne Server lauscht nur auf `127.0.0.1` und ist im Netzwerk nicht sichtbar. Das eigene Fenster ist automatisch als Admin angemeldet.
 * **Web-Zugang im Netzwerk** (z. B. für Betrachter im Browser): Reiter *Benutzer → Web-Zugang im Netzwerk* einschalten und Port wählen (Standard 8090), dann das Programm bzw. den Dienst neu starten. Erreichbar unter `http://<rechner>:<port>`, Betrachter unter `/ansicht`. Geht erst, wenn mindestens ein Admin-Benutzer existiert. Die Windows-Firewall-Regel dazu steht in der Oberfläche (`netsh advfirewall firewall add rule …`, als Administrator).
 * Parameter: `--minimized` (im Tray starten), `--no-window` (nur Collector ohne Fenster), `--data <Ordner>`, `--port <Nr>` (interner Port, Standard 8091), `--set-password <benutzer> <passwort>` (Notfall: Admin anlegen bzw. Passwort zurücksetzen).
@@ -354,6 +355,21 @@ class MeinTyp(ConnectionPlugin):
 `read()` liefert pro Variable einen Wert oder eine Exception; fehlt eine Variable im Ergebnis, wird für sie in diesem Zyklus nichts geschrieben. Optional `supports_browse = True` und `browse()` für „Variablen suchen“.
 
 Image neu bauen, fertig – Formulare in der WebUI entstehen automatisch aus `connection_fields`/`variable_fields`.
+
+## Sicherheit
+
+* **Anmeldung immer aktiv**, Rollen werden bei jedem Aufruf im Server geprüft (siehe *Benutzer und Anmeldung*).
+* **Passwörter und Tokens** von Geräten und Datenbanken zeigt die Oberfläche nie an (`********`). Wird die Adresse, der Port oder die Verschlüsselung einer Verbindung geändert, muss das Passwort neu eingegeben werden – so kann niemand eine Verbindung auf einen eigenen Rechner umbiegen und sich das gespeicherte Passwort schicken lassen.
+* **Export** (*Sicherung*) enthält keine Passwörter, Tokens und HTTP-Header. Nach einem Import diese neu eintragen.
+* Schutz gegen Fremdseiten-Angriffe (CSRF: eigener Kopf + Origin-Prüfung), Sicherheits-Header (CSP, `X-Frame-Options`). Optional `ALLOWED_HOSTS=collector.firma.local,192.168.178.60` – dann werden nur diese Hostnamen angenommen.
+* **HTTPS:** Docker/Pi mit `HTTPS=1` (selbstsigniertes Zertifikat wird in `<Datenordner>/tls/` erzeugt, Fingerprint im Log) oder eigenes Zertifikat mit `TLS_CERT=/data/cert.pem` und `TLS_KEY=/data/key.pem`. Windows: beim *Web-Zugang im Netzwerk* Häkchen *HTTPS*. Bei Docker auf Unraid ist der Port dann `https://<unraid-ip>:8090`.
+* **Docker** läuft nicht als root, sondern als `PUID`/`PGID` (Standard 99/100 = Unraid *nobody/users*); der Datenordner wird beim Start passend übernommen. USB-Leseköpfe/RS485-Adapter, die per `--device` durchgereicht werden, bekommen automatisch die nötige Gruppe. Notfalls `RUN_AS_ROOT=1`.
+* **Dateirechte:** Konfiguration und Puffer sind nur für den Collector lesbar (Linux 600/700). Der Windows-Dienst setzt seinen Datenordner `%ProgramData%\Datencollector` auf *nur SYSTEM und Administratoren* und startet die EXE aus `%ProgramFiles%\Datencollector` (dort können normale Benutzer sie nicht austauschen). Update des Dienstes: neue EXE herunterladen und *Als Windows-Dienst einrichten* erneut ausführen.
+* **Windows-Dienstkonto:** am besten ein gMSA (`--service-user FIRMA\gmsa-collector$`) oder ein eigenes Dienstkonto mit nur den nötigen Rechten. LocalSystem meldet sich bei MSSQL mit Windows-Anmeldung als Computerkonto an – nur für Tests. Das Passwort eines Dienstkontos nicht mit `--service-password` auf der Kommandozeile angeben (landet im Verlauf); ohne den Parameter wird es abgefragt.
+* **Raspberry Pi:** systemd-Dienst unter eigenem Benutzer mit Härtung (`ProtectSystem=strict`, `NoNewPrivileges` …), `/etc/default/datacollector` nur für root und den Dienst lesbar. Das Installationsskript lädt den aktuellen Stand von GitHub; wer eine feste Version will, setzt `BRANCH=<tag>`.
+* **TLS-Prüfung:** HTTP-Quellen prüfen Zertifikate standardmäßig; S7CommPlus merkt sich das SPS-Zertifikat; PostgreSQL mit `verify-full` (+ CA-Datei) prüft Zertifikat und Servername; MQTT und LDAP mit eigener CA. Zertifikatsdateien müssen im Datenordner liegen.
+* Abhängigkeiten werden wöchentlich von Dependabot geprüft; GitHub Actions sind auf feste Versionen (Commit-SHA) gepinnt.
+* Sicherheitslücken bitte als GitHub-Issue (ohne Details) oder direkt an den Betreiber melden.
 
 ## Bibliotheken
 

@@ -14,7 +14,26 @@ import re
 
 from .base import ConnectionPlugin, Field
 
-_WRITE_RE = re.compile(r"^\s*(insert|update|delete|drop|alter|create|truncate|merge|grant|revoke|exec|execute|call)\b", re.I)
+_START_RE = re.compile(r"^\s*(select|with)\b", re.I)
+# Schlüsselwörter, die in einer reinen Leseabfrage nichts verloren haben (auch mitten in der Abfrage)
+_FORBIDDEN_RE = re.compile(r"\b(insert|update|delete|drop|alter|create|truncate|merge|grant|revoke|deny|exec|execute|call|"
+                           r"into|commit|rollback|savepoint|declare|set|use|backup|restore|shutdown|kill|reconfigure|"
+                           r"openrowset|opendatasource|openquery|bulk|load_file|outfile|dumpfile|copy|do|lock|"
+                           r"xp_\w+|sp_\w+|pg_read_file|pg_ls_dir|lo_import|lo_export|dblink\w*)\b", re.I)
+
+
+def check_readonly(sql: str) -> str | None:
+    """Fehlertext, wenn die Abfrage nicht wie eine einzelne Leseabfrage aussieht, sonst None.
+    Das ist eine Hilfe gegen Versehen – der echte Schutz ist ein Datenbank-Benutzer nur mit Leserechten."""
+    s = sql.strip().rstrip(";").strip()
+    if not _START_RE.match(s):
+        return "Nur lesende Abfragen (SELECT/WITH) erlaubt"
+    if ";" in s:
+        return "Nur eine einzelne Abfrage erlaubt (kein ;)"
+    m = _FORBIDDEN_RE.search(re.sub(r"'(?:[^']|'')*'", "''", s))   # Inhalt von Texten ignorieren
+    if m:
+        return f"„{m.group(1)}“ ist in einer Leseabfrage nicht erlaubt"
+    return None
 
 
 def _norm_value(v):
@@ -43,7 +62,7 @@ def sql_fields(default_port: int, extra: list[Field] | None = None) -> list[Fiel
 
 SQL_VARIABLE_FIELDS = [
     Field("query", "SQL-Abfrage", "textarea", required=True,
-          help="Nur lesen (SELECT). Erste Zeile wird ausgewertet; mehrere Spalten = mehrere Felder. "
+          help="Nur lesen (SELECT, eine Abfrage). Datenbank-Benutzer nur mit Leserechten verwenden (z. B. db_datareader)! Erste Zeile wird ausgewertet; mehrere Spalten = mehrere Felder. "
                "Beispiel: SELECT TOP 1 leistung, temperatur FROM messwerte ORDER BY zeit DESC"),
 ]
 
@@ -92,8 +111,9 @@ class SqlPlugin(ConnectionPlugin):
             if not sql:
                 out[v["id"]] = ValueError("SQL-Abfrage fehlt")
                 continue
-            if _WRITE_RE.match(sql):
-                out[v["id"]] = ValueError("Nur lesende Abfragen (SELECT/WITH) erlaubt")
+            err = check_readonly(sql)
+            if err:
+                out[v["id"]] = ValueError(err)
                 continue
             try:
                 cols, row = self._run(sql)
