@@ -140,7 +140,7 @@ Gilt für alle Versionen (Docker/Unraid, Raspberry Pi, Windows). Die Oberfläche
 * Nach 5 Fehlversuchen ist der Benutzername 5 Minuten gesperrt (20 Fehlversuche je IP-Adresse). Sitzungen laufen nach 12 h ohne Nutzung ab (`SESSION_HOURS`).
 * **Änderungsprotokoll:** Anmeldungen, Fehlversuche und jede Änderung mit Benutzer und Zeit (die letzten 5000 Einträge).
 * Der letzte aktive Admin kann nicht gelöscht, gesperrt oder herabgestuft werden.
-* Skripte/Programme können die API weiter mit HTTP-Basic-Anmeldung (`-u benutzer:passwort`) aufrufen.
+* Skripte/Programme können die API weiter mit HTTP-Basic-Anmeldung (`-u benutzer:passwort`) aufrufen. Im Browser zählt nur die Anmeldeseite: vom Browser gespeicherte Basic-Zugangsdaten (aus älteren Versionen) werden ignoriert, damit *Abmelden* wirkt und fremde Webseiten sie nicht ausnutzen können.
 * **Notfall-Zugang:** `WEBUI_USER`/`WEBUI_PASSWORD` (Unraid-Vorlage, `docker-compose.yml`, `/etc/default/datacollector`) funktionieren immer als Admin, auch wenn die Domäne nicht erreichbar ist. Leer lassen, wenn nicht gebraucht. Passwort vergessen ohne Notfall-Zugang:
   * Docker: `docker exec datacollector python -m app.auth set-password <benutzer> <neues-passwort>`
   * Raspberry Pi: `sudo -u datacollector env COLLECTOR_DB=/var/lib/datacollector/collector.db /opt/datacollector/venv/bin/python -m app.auth set-password <benutzer> <neues-passwort>` (im Ordner `/opt/datacollector`)

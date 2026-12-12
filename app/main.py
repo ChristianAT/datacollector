@@ -29,7 +29,7 @@ logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("datacollector")
 STATIC = os.path.join(os.path.dirname(__file__), "static")
-VERSION = "0.18.0"
+VERSION = "0.18.1"
 
 
 @asynccontextmanager
@@ -98,6 +98,18 @@ def _client_ip(request: Request) -> str:
     return request.client.host if request.client else "?"
 
 
+def _from_browser(request: Request) -> bool:
+    """Anfrage kommt aus einem Browser (Seite, unser JavaScript oder fremde Webseite).
+
+    Browser merken sich Basic-Zugangsdaten (aus älteren Versionen) und schicken sie bei jeder Anfrage
+    automatisch mit. Würden diese gelten, wäre Abmelden wirkungslos und fremde Seiten könnten mit
+    den gespeicherten Daten Änderungen auslösen. Basic-Anmeldung gilt deshalb nur für Skripte.
+    """
+    h = request.headers
+    return bool(h.get("x-dc") or h.get("origin") or h.get("referer") or h.get("sec-fetch-mode")
+                or "text/html" in h.get("accept", ""))
+
+
 def _current_user(request: Request):
     if auth.local_token() and _client_ip(request) in ("127.0.0.1", "::1") and \
             secrets.compare_digest(request.cookies.get(LOCAL_COOKIE, ""), auth.local_token()):
@@ -106,7 +118,7 @@ def _current_user(request: Request):
     if u:
         return u
     hdr = request.headers.get("authorization", "")
-    if hdr.lower().startswith("basic "):  # für Skripte/API-Zugriffe
+    if hdr.lower().startswith("basic ") and not _from_browser(request):  # nur für Skripte/API-Zugriffe
         try:
             name, _, pw = base64.b64decode(hdr[6:]).decode().partition(":")
         except Exception:
@@ -203,8 +215,8 @@ async def _auth_mw(request: Request, call_next):
     if role == "bearbeiter" and _match(ADMIN_ONLY, method, path):
         return JSONResponse({"detail": "Keine Berechtigung (nur Admin)"}, status_code=403)
     # CSRF-Schutz: ändernde Aufrufe aus dem Browser brauchen den Kopf X-DC (fremde Seiten können ihn nicht setzen)
-    if method not in ("GET", "HEAD", "OPTIONS") and not request.headers.get("authorization") \
-            and request.headers.get("x-dc") != "1":
+    script = request.headers.get("authorization", "").lower().startswith("basic ") and not _from_browser(request)
+    if method not in ("GET", "HEAD", "OPTIONS") and not script and request.headers.get("x-dc") != "1":
         return JSONResponse({"detail": "Anfrage abgelehnt (X-DC fehlt)"}, status_code=403)
     request.state.user = user
     resp = await call_next(request)
