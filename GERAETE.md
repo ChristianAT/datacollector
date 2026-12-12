@@ -1,6 +1,6 @@
 # Unterstützte Geräte und Verbindungen
 
-Stand: v0.19.1 (Dezember 2026). Diese Liste zeigt, welche Geräte der Datencollector lesen kann, über welche Schnittstelle und wie weit das geprüft ist.
+Stand: v0.19.2 (Dezember 2026). Diese Liste zeigt, welche Geräte der Datencollector lesen kann, über welche Schnittstelle und wie weit das geprüft ist.
 
 **Teststand**
 * ✅ **Echt im Einsatz:** im eigenen Betrieb an echter Hardware bzw. echtem Dienst bestätigt.

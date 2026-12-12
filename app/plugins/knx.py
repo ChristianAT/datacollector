@@ -20,6 +20,7 @@ log = logging.getLogger(__name__)
 
 MODES = ["Tunneling (UDP)", "Tunneling (TCP)", "Routing (Multicast)", "Automatisch (Schnittstelle suchen)"]
 SECURE = ["aus", "KNX IP Secure (Keyring-Datei)"]
+NAT = ["automatisch", "an", "aus"]
 READ_MODES = ["nur beim Start", "jeder Zyklus", "nie (nur mithören)"]
 DPTS = [
     "auto", "1.001 Schalten (Ein/Aus)", "1.002 Bool", "1.009 Offen/Geschlossen", "1.019 Fenster/Tür",
@@ -34,6 +35,27 @@ DPTS = [
     "20.102 Heizbetriebsart", "232.600 RGB-Farbe",
 ]
 _GA = re.compile(r"^\d{1,2}/\d{1,2}/\d{1,3}$|^\d{1,2}/\d{1,4}$|^\d{1,5}$")
+
+
+def _behind_nat() -> bool:
+    """Docker im Bridge-Netz: die Schnittstelle sieht nur die Unraid-IP. Dann muss sie an die Absender-Adresse
+    antworten (Route Back / NAT-Modus), sonst schickt sie die Antwort an die interne Container-IP."""
+    import os
+    return os.environ.get("DC_RUNTIME") == "docker" or os.path.exists("/.dockerenv")
+
+
+def explain(err: str) -> str:
+    e = err.lower()
+    if "no usable knx/ip device" in e:
+        return ("Keine KNX-Schnittstelle gefunden. Die automatische Suche per Multicast funktioniert im Docker-Bridge-Netz "
+                "nicht: IP-Adresse der Schnittstelle eintragen (Verbindungsart Tunneling UDP).")
+    if "tunnel connection could not be established" in e or "connectionerror" in e and "timeout" in e:
+        return ("Die Schnittstelle antwortet nicht oder lehnt ab. IP/Port prüfen (Standard 3671), Ping testen; "
+                "sind alle Tunnel belegt (ETS, Visualisierung, Home Assistant)? Ältere Schnittstellen haben nur 1 Tunnel. "
+                "Bei 'Tunneling (TCP)' auf 'Tunneling (UDP)' wechseln.")
+    if "no_more_connections" in e or "no more connections" in e:
+        return "Alle Tunnel der Schnittstelle sind belegt (ETS, Visualisierung, Home Assistant …). Einen Tunnel freigeben."
+    return err
 
 
 def _ga_ok(ga: str) -> bool:
@@ -85,11 +107,14 @@ class KnxPlugin(ConnectionPlugin):
     warmup_s = 2.0
     connection_fields = [
         Field("mode", "Verbindungsart", "select", MODES[0], options=MODES,
-              help="Tunneling: KNX-IP-Schnittstelle (z. B. MDT, Weinzierl, Gira). Routing: KNX-IP-Router per Multicast "
-                   "(Docker: Netzwerk 'host' nötig)."),
-        Field("host", "Schnittstelle / Router (IP)", help="Bei Routing und 'Automatisch' leer lassen"),
+              help="Tunneling (UDP): KNX-IP-Schnittstellen wie MDT SCN-IP000, Weinzierl, Gira (empfohlen). TCP nur bei neueren "
+                   "Geräten/KNX Secure. Routing: KNX-IP-Router per Multicast (Docker: Netzwerk 'host' nötig)."),
+        Field("host", "Schnittstelle / Router (IP)", help="IP der KNX-IP-Schnittstelle. Leer nur bei Routing oder automatischer Suche (Suche geht nicht im Docker-Bridge-Netz)."),
         Field("port", "Port", "number", 3671),
         Field("local_ip", "Eigene IP (optional)", help="Nur bei mehreren Netzwerkkarten bzw. für Routing"),
+        Field("nat", "NAT / Route Back", "select", NAT[0], options=NAT,
+              help="Automatisch: an, wenn der Collector im Docker-Bridge-Netz läuft (z. B. Unraid). Die Schnittstelle "
+                   "antwortet dann an die Absender-Adresse. Nur bei Tunneling UDP relevant."),
         Field("individual_address", "Physikalische Adresse (optional)", help="z. B. 1.1.250 (Routing). Tunneling: leer = von der Schnittstelle"),
         Field("secure", "KNX IP Secure", "select", SECURE[0], options=SECURE,
               help="Keyring-Datei (.knxkeys) aus der ETS exportieren und in den Datenordner legen"),
@@ -138,6 +163,10 @@ class KnxPlugin(ConnectionPlugin):
             ct = ConnectionType.TUNNELING_TCP_SECURE if secure else ConnectionType.TUNNELING_TCP
         elif mode.startswith("Routing"):
             ct = ConnectionType.ROUTING_SECURE if secure else ConnectionType.ROUTING
+        elif (p.get("host") or "").strip():
+            # 'Automatisch' mit eingetragener IP: direkt Tunneling zu dieser Schnittstelle (Suche per Multicast
+            # klappt im Docker-Bridge-Netz nicht und ist hier unnötig)
+            ct = ConnectionType.TUNNELING_TCP_SECURE if secure else ConnectionType.TUNNELING
         else:
             ct = ConnectionType.AUTOMATIC
         if ct in (ConnectionType.TUNNELING, ConnectionType.TUNNELING_TCP, ConnectionType.TUNNELING_TCP_SECURE) \
@@ -145,8 +174,10 @@ class KnxPlugin(ConnectionPlugin):
             raise ValueError("IP-Adresse der KNX-Schnittstelle fehlt")
         if secure and ct == ConnectionType.TUNNELING:
             raise ValueError("KNX IP Secure geht nur mit 'Tunneling (TCP)' oder 'Routing'")
+        nat = p.get("nat") or NAT[0]
+        route_back = nat == NAT[1] or (nat == NAT[0] and _behind_nat())
         kw = dict(connection_type=ct, gateway_port=int(p.get("port") or 3671), auto_reconnect=True,
-                  auto_reconnect_wait=5, secure_config=sc)
+                  auto_reconnect_wait=5, secure_config=sc, route_back=route_back)
         if (p.get("host") or "").strip():
             kw["gateway_ip"] = p["host"].strip()
         if (p.get("local_ip") or "").strip():
@@ -165,7 +196,7 @@ class KnxPlugin(ConnectionPlugin):
         if not ready.wait(20) or not self.connected.is_set():
             err = self.error or "keine Antwort von der KNX-Schnittstelle"
             self.disconnect()
-            raise ConnectionError(f"KNX: {err}")
+            raise ConnectionError(f"KNX: {explain(err)}")
 
     def _run(self, cfg, ready):
         self.loop = asyncio.new_event_loop()
