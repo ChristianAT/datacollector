@@ -116,7 +116,7 @@ function renderList() {
   $("#connList").innerHTML = CONNS.map(c => {
     const [txt, cls] = stateBadge(STATUS[c.id]);
     const box = MULTI ? `<input type="checkbox" class="csel"${MSEL.has(c.id) ? " checked" : ""}> ` : "";
-    return `<li data-id="${c.id}" class="${c.id === SEL && !MULTI ? "sel" : ""}"><span>${box}${esc(c.name)}<br><small>${esc(PLUGINS[c.type]?.label || c.type)}</small></span><span class="badge ${cls}">${txt}</span></li>`;
+    return `<li data-id="${c.id}" class="${c.id === SEL && !MULTI ? "sel" : ""}"><span>${box}${esc(c.name)}<br><small>${esc(PLUGINS[c.type]?.label || c.type)}</small></span><span class="badge ${cls}" title="${esc(STATUS[c.id]?.running ? (STATUS[c.id].error || "OK") : "")}">${txt}</span></li>`;
   }).join("") || `<li class="muted">Noch keine Verbindungen</li>`;
   $$("#connList li[data-id]").forEach(li => li.onclick = e => {
     const id = +li.dataset.id;
@@ -471,7 +471,7 @@ function openDialog(html, onSubmit, onOpen) {
 // ---------- Status ----------
 function fmtVal(x) {
   if (!x) return "–";
-  if (x.error) return `<span class="verr" title="${esc(x.error)}">Fehler</span>`;
+  if (x.error) return `<span class="verr" title="${esc(x.error)}">Fehler: ${esc(x.error.length > 50 ? x.error.slice(0, 50) + "…" : x.error)}</span>`;
   const v = x.value;
   if (typeof v === "number") return Number.isInteger(v) ? v : v.toFixed(3);
   return esc(typeof v === "object" ? JSON.stringify(v) : v);
@@ -501,12 +501,22 @@ function updateDetailStatus() {
   const [txt, cls] = stateBadge(st);
   const sb = $(".state", box); sb.className = "state badge " + cls;
   sb.textContent = txt + (st.read_ms != null && st.running ? ` · ${st.read_ms} ms` : "");
-  $(".error", box).textContent = st.running ? (st.error || "") : "";
+  // Warnung erklären: welche Variablen liefern einen Fehler und warum
+  const c = CONNS.find(x => x.id === SEL);
+  const bad = st.running && c ? c.variables.filter(v => v.enabled && st.values?.[v.id]?.error) : [];
+  let why = st.running ? (st.error || "") : "";
+  if (bad.length) why = `${cls === "err" ? "Fehler" : "Warnung"}: Verbindung steht, aber ${bad.length} von ${c.variables.filter(v => v.enabled).length} Variablen liefern keinen Wert:\n`
+    + bad.slice(0, 15).map(v => `• ${v.name}: ${st.values[v.id].error}`).join("\n") + (bad.length > 15 ? `\n… und ${bad.length - 15} weitere (in der Tabelle rot markiert)` : "");
+  else if (st.running && st.error === "Keine aktiven Variablen") why = "Warnung: Es sind keine aktiven Variablen angelegt – „+ Variable“ oder „Variablen suchen“.";
+  $(".error", box).textContent = why;
+  $(".error", box).classList.toggle("warnmsg", cls === "warn");
+  sb.title = why || "Alles in Ordnung";
   $(".startBtn", box).classList.toggle("hidden", st.running);
   $(".stopBtn", box).classList.toggle("hidden", !st.running);
   $$("tr[data-vid]", box).forEach(tr => {
     const x = st.values?.[tr.dataset.vid];
     $(".val", tr).innerHTML = fmtVal(x);
+    tr.classList.toggle("rowerr", !!(x && x.error));
     $(".ts", tr).textContent = x ? new Date(x.ts * 1000).toLocaleTimeString() : "–";
   });
 }

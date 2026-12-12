@@ -136,7 +136,7 @@ class Worker:
         ts = time.time_ns() // 1_000_000
         now = time.time()
         records = []
-        errors = 0
+        errors, conn_errs = 0, []
         conn_meas = self.conn.get("measurement") or self.conn["name"]
         conn_tags = {"connection": self.conn["name"], **(self.conn.get("tags") or {})}
         for v in variables:
@@ -145,6 +145,8 @@ class Worker:
             val = results[v["id"]]
             if isinstance(val, Exception):
                 errors += 1
+                if isinstance(val, (ConnectionError, TimeoutError, OSError)):
+                    conn_errs.append(val)
                 self.values[v["id"]] = {"value": None, "error": str(val), "ts": now}
                 continue
             val = _apply_scale(val, v)
@@ -163,10 +165,12 @@ class Worker:
             targets.dispatch(self.conn.get("targets") or [], records)
         self.state["cycles"] += 1
         self.state["last_read"] = now
-        if errors and errors == len(results):
-            # alles fehlerhaft -> vermutlich Verbindung kaputt
-            raise RuntimeError(f"Alle {errors} Variablen fehlerhaft: {next(iter(self.values.values()))['error']}")
-        self.state.update(state="verbunden", error=f"{errors} Variable(n) mit Fehler" if errors else None)
+        if conn_errs and len(conn_errs) == len(variables):
+            # alle Variablen mit Verbindungsfehler -> Verbindung neu aufbauen. Falsche Adressen einzelner
+            # Variablen (OID/Register/Topic) sind dagegen nur eine Warnung, die Verbindung läuft weiter.
+            raise RuntimeError(f"Alle {len(conn_errs)} Variablen fehlerhaft: {conn_errs[0]}")
+        bad = sum(1 for v in variables if (self.values.get(v["id"]) or {}).get("error"))
+        self.state.update(state="verbunden", error=f"{bad} von {len(variables)} Variable(n) mit Fehler" if bad else None)
 
 
 def write_policy(conn: dict, var: dict) -> tuple[bool, float, float]:

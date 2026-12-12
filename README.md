@@ -97,6 +97,12 @@ Beispiel Spaltenformat, Tabelle `pv`: `SELECT zeit, leistung, energie_heute FROM
 
 Der Datenbank-Benutzer braucht Rechte für `CREATE TABLE` und (Spaltenformat) `ALTER TABLE` sowie `INSERT` und `SELECT` (für den Verlauf). Wer keine Schemarechte vergeben will, legt die Tabellen vorher selbst an.
 
+### Status einer Verbindung
+
+* **verbunden**: alle Variablen liefern Werte.
+* **Warnung**: die Verbindung steht, aber einzelne Variablen liefern keinen Wert (z. B. falsche OID, Register oder Gruppenadresse). Unter dem Namen der Verbindung steht, welche Variablen betroffen sind und warum; in der Tabelle sind sie rot markiert. Die übrigen Werte werden normal geschrieben.
+* **Fehler**: das Gerät ist nicht erreichbar; der Collector versucht es automatisch weiter (Grund steht ebenfalls unter dem Namen).
+
 ### Puffer bei Datenbank-Ausfall
 
 Fällt eine Datenbank aus, puffert der Collector für genau diese Datenbank und schreibt alles nach, sobald sie wieder erreichbar ist; die anderen laufen unabhängig weiter.
