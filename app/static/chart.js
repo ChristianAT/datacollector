@@ -10,12 +10,44 @@ window.DCChart = (() => {
   const fmtDur = s => s < 60 ? `${s} s` : s < 3600 ? `${Math.round(s / 60)} min` : s < 86400 ? `${(s / 3600).toFixed(1)} h` : `${(s / 86400).toFixed(1)} Tage`;
   const fmtNum = v => v == null ? "–" : Math.abs(v) >= 1000 ? v.toLocaleString("de-AT", {maximumFractionDigits: 1}) : v.toLocaleString("de-AT", {maximumFractionDigits: 3});
 
-  // gemeinsame Zeitachse aus allen Serien
-  function align(keys, series) {
-    const ts = [...new Set(keys.flatMap(k => (series[k] || []).map(p => p[0])))].sort((a, b) => a - b);
+  // Lücken: 0 = alle Werte verbinden, sonst Abstand in Sekunden, ab dem die Linie unterbrochen wird (Ausfall)
+  const GAP_KEY = "dc_gap";
+  const gapS = () => +(localStorage.getItem(GAP_KEY) || 0);
+  function gapSelect(sel, onChange) {
+    if (!sel) return;
+    sel.innerHTML = [[0, "Werte immer verbinden"], [900, "Lücke ab 15 min zeigen"], [3600, "Lücke ab 1 h zeigen"], [21600, "Lücke ab 6 h zeigen"]]
+      .map(([v, t]) => `<option value="${v}">${t}</option>`).join("");
+    sel.value = String(gapS());
+    sel.onchange = () => { localStorage.setItem(GAP_KEY, sel.value); onChange && onChange(); };
+  }
+
+  // gemeinsame Zeitachse aus allen Serien.
+  // Fehlende Werte = undefined (uPlot verbindet darüber), echte Lücken = null (Linie unterbrochen).
+  function align(keys, series, gap = gapS()) {
+    const extra = [];
+    if (gap > 0) keys.forEach(k => { const a = series[k] || [];
+      for (let i = 1; i < a.length; i++) if (a[i][0] - a[i - 1][0] > gap * 1000) extra.push([k, a[i - 1][0] + 1]); });
+    const ts = [...new Set([...keys.flatMap(k => (series[k] || []).map(p => p[0])), ...extra.map(e => e[1])])].sort((a, b) => a - b);
     const idx = new Map(ts.map((t, i) => [t, i]));
-    const cols = keys.map(k => { const a = new Array(ts.length).fill(null); (series[k] || []).forEach(([t, v]) => a[idx.get(t)] = v); return a; });
+    const cols = keys.map(k => { const a = new Array(ts.length).fill(undefined); (series[k] || []).forEach(([t, v]) => a[idx.get(t)] = v); return a; });
+    // gesamte Strecke der Lücke auf null setzen, sonst verbindet uPlot über die Zeitpunkte anderer Kurven hinweg
+    extra.forEach(([k, t]) => { const col = cols[keys.indexOf(k)];
+      for (let i = idx.get(t); i < col.length && col[i] === undefined; i++) col[i] = null; });
     return [ts.map(t => t / 1000), ...cols];
+  }
+
+  // einzelne Werte zwischen zwei Lücken als Punkt zeichnen (sonst unsichtbar)
+  function isolated(u, si) {
+    const col = u.data[si], out = [];
+    const nb = (i, d) => { for (let j = i + d; j >= 0 && j < col.length; j += d) if (col[j] !== undefined) return col[j]; return null; };
+    for (let i = 0; i < col.length; i++) if (col[i] != null && nb(i, -1) === null && nb(i, 1) === null) out.push(i);
+    return out;
+  }
+
+  // zuletzt gültiger Wert an Position i (bis zu einer echten Lücke)
+  function lastVal(col, i) {
+    for (let j = i; j >= 0; j--) { const v = col[j]; if (v === null) return null; if (v !== undefined) return v; }
+    return null;
   }
 
   // Feld neben dem Mauszeiger mit Zeit und Wert je Kurve
@@ -35,7 +67,7 @@ window.DCChart = (() => {
         let rows = "";
         items.forEach((s, j) => {
           if (!u.series[j + 1].show) return;
-          rows += `<div class="r"><span class="sw" style="background:${s.color}"></span><span class="n">${escH(s.label)}</span><b>${fmtNum(u.data[j + 1][i])}</b></div>`;
+          rows += `<div class="r"><span class="sw" style="background:${s.color}"></span><span class="n">${escH(s.label)}</span><b>${fmtNum(lastVal(u.data[j + 1], i))}</b></div>`;
         });
         tt.innerHTML = `<div class="t">${new Date(u.data[0][i] * 1000).toLocaleString("de-AT")}</div>` + rows;
         tt.style.display = "";
@@ -77,8 +109,8 @@ window.DCChart = (() => {
         ],
         series: [
           {label: "Zeit", value: (u, v) => v == null ? "–" : new Date(v * 1000).toLocaleString("de-AT")},
-          ...g.items.map(s => ({label: s.label, stroke: s.color, width: 2, spanGaps: false, points: {show: false},
-                                value: (u, v) => fmtNum(v)})),
+          ...g.items.map(s => ({label: s.label, stroke: s.color, width: 2, spanGaps: false, points: {show: true, size: 6, filter: isolated},
+                                value: (u, v, si, i) => fmtNum(i == null ? v : lastVal(u.data[si], i))})),
         ],
         plugins: [tooltip(g.items)],
         hooks: {setSelect: [u => {
@@ -97,12 +129,12 @@ window.DCChart = (() => {
   }
 
   function csv(filename, head, keys, series) {
-    const data = align(keys, series);
+    const data = align(keys, series, 0);
     const rows = data[0].map((t, i) => [new Date(t * 1000).toISOString(), ...keys.map((_, j) => data[j + 1][i] ?? "")].join(";"));
     const blob = new Blob(["﻿" + head.join(";") + "\n" + rows.join("\n")], {type: "text/csv"});
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob); a.download = filename; a.click();
   }
 
-  return {PAL_LIGHT, PAL_DARK, dark, pal, fmtDur, fmtNum, align, render, csv};
+  return {PAL_LIGHT, PAL_DARK, dark, pal, fmtDur, fmtNum, align, render, csv, gapSelect};
 })();

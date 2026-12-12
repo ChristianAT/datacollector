@@ -119,7 +119,7 @@ Standardmäßig wird jeder gelesene Wert geschrieben (jede Abfrage). In den Verb
 
 ## Verlauf (Datenbank-Viewer)
 
-Reiter **Verlauf**: Datenbank wählen, links bis zu 8 Variablen anhaken, Zeitraum wählen (1 h … 1 Jahr). Die Werte werden direkt aus InfluxDB, MSSQL, MariaDB oder PostgreSQL gelesen und auf ca. 1 Punkt pro Bildschirmpixel gemittelt, damit auch ein Jahr flott lädt. Im Diagramm Bereich aufziehen = Zoom, Doppelklick = zurück; beim Überfahren der Kurve zeigt ein Feld neben dem Mauszeiger Zeit und Wert (zusätzlich in der Legende); *CSV* exportiert die angezeigten Daten. Standardmäßig bekommt jede Variable ein eigenes Diagramm (unterschiedliche Einheiten), abschaltbar.
+Reiter **Verlauf**: Datenbank wählen, links bis zu 8 Variablen anhaken, Zeitraum wählen (1 h … 1 Jahr). Die Werte werden direkt aus InfluxDB, MSSQL, MariaDB oder PostgreSQL gelesen und auf ca. 1 Punkt pro Bildschirmpixel gemittelt, damit auch ein Jahr flott lädt. Im Diagramm Bereich aufziehen = Zoom, Doppelklick = zurück; beim Überfahren der Kurve zeigt ein Feld neben dem Mauszeiger Zeit und Wert (zusätzlich in der Legende); *CSV* exportiert die angezeigten Daten. Zeiten ohne Wert (z. B. bei *Schreiben nur bei Änderung*) werden überbrückt, die Linie läuft durch und das Feld am Mauszeiger zeigt den zuletzt gültigen Wert. Wer Ausfälle sehen will, wählt *Lücke ab 15 min / 1 h / 6 h zeigen*: dann wird die Linie bei längeren Pausen unterbrochen (einzelne Werte dazwischen erscheinen als Punkt). Die Einstellung gilt auch auf der Betrachter-Seite und wird im Browser gemerkt. Standardmäßig bekommt jede Variable ein eigenes Diagramm (unterschiedliche Einheiten), abschaltbar.
 
 ### Voreingestellte Ansichten (für Betrachter)
 

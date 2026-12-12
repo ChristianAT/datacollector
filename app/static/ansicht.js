@@ -89,6 +89,7 @@ function draw() {
     onZoom: (a, b) => { ZOOM = [a, b]; markRange(); refresh(); }, onReset: () => { ZOOM = null; markRange(); refresh(); }});
 }
 
+DCChart.gapSelect($("#hGap"), () => LAST && draw());
 $("#hCsv").onclick = () => {
   if (!LAST) return;
   const its = items();

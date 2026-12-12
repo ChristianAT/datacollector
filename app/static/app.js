@@ -381,7 +381,7 @@ async function doBrowse(c, box, btn) {
   $(".browseAdd", card).onclick = async () => {
     const sel = $$(".browseList input:checked", card).map(i => r.items[+i.value]);
     if (!sel.length) return;
-    const items = sel.map(i => ({name: i.name.replace(/[^\w.\[\]-]/g, "_"), enabled: true, measurement: "", tags: {}, scale: i.scale ?? 1, offset: 0, params: i.params}));
+    const items = sel.map(i => ({name: i.name.replace(/[^\p{L}\p{N}_.\[\]-]/gu, "_"), enabled: true, measurement: "", tags: {}, scale: i.scale ?? 1, offset: 0, params: i.params}));
     const res = await api(`/api/connections/${c.id}/variables/bulk`, {method: "POST", body: items});
     card.classList.add("hidden");
     await loadAll(); flash($("#connDetail"), `${res.created} Variablen übernommen.` + (res.skipped.length ? ` Übersprungen: ${res.skipped.join(", ")}` : ""));

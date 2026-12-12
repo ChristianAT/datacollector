@@ -51,6 +51,7 @@
   $("#hFilter").oninput = () => META && renderVars();
   $("#hTarget").onchange = () => refresh();
   $("#hSplit").onchange = () => LAST && draw(LAST);
+  DCChart.gapSelect($("#hGap"), () => LAST && draw(LAST));
   $$("#hRanges button").forEach(b => b.onclick = () => {
     $$("#hRanges button").forEach(x => x.classList.toggle("sel", x === b));
     RANGE = +b.dataset.r; ZOOM = null; refresh();
