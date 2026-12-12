@@ -1,0 +1,95 @@
+# Datencollector
+
+Docker-Container für Unraid: liest Werte aus Geräten (zuerst Siemens S7) und schreibt sie nach InfluxDB.
+Alles wird über die Weboberfläche eingerichtet: Verbindung anlegen, Variablen wählen, starten.
+
+## Inhalt
+
+| Pfad | Zweck |
+|---|---|
+| `app/main.py` | WebUI-Server und REST-API (FastAPI) |
+| `app/collector.py` | Ein Lese-Thread pro Verbindung, automatische Wiederverbindung |
+| `app/influx.py` | Gepuffertes Schreiben nach InfluxDB (puffert bis 200 000 Punkte, wenn Influx weg ist) |
+| `app/store.py` | Konfiguration in SQLite unter `/data/collector.db` |
+| `app/plugins/` | Verbindungstypen. Jede Datei = ein Typ, wird automatisch geladen |
+| `app/static/` | Weboberfläche |
+| `unraid/datacollector.xml` | Unraid-Vorlage |
+| `build-on-unraid.sh` | Baut das Image direkt auf Unraid und installiert die Vorlage |
+
+## Installation auf Unraid
+
+Bei jedem Push auf `main` baut GitHub Actions das Image `ghcr.io/badfrog18/datacollector:latest`.
+
+1. Vorlage auf den Unraid-Server holen (Terminal):
+   ```
+   mkdir -p /boot/config/plugins/dockerMan/templates-user
+   wget -O /boot/config/plugins/dockerMan/templates-user/my-Datencollector.xml \
+     https://raw.githubusercontent.com/badfrog18/datacollector/main/unraid/datacollector.xml
+   ```
+   (Bei privatem Repo die Datei `unraid/datacollector.xml` stattdessen von Hand dorthin kopieren.)
+2. Unraid: **Docker → Container hinzufügen → Vorlage „Datencollector“**. Port (Standard 8090) und optional ein WebUI-Passwort setzen, anwenden.
+3. WebUI öffnen: `http://<unraid-ip>:8090`
+
+**Update:** Code auf GitHub pushen → Action abwarten → in Unraid beim Container „Update“ (bzw. „Nach Updates suchen“) klicken. Die Konfiguration bleibt in `/mnt/user/appdata/datacollector`.
+
+Ist das Paket auf ghcr.io privat, einmalig im Unraid-Terminal anmelden:
+`docker login ghcr.io -u badfrog18` (als Passwort einen GitHub-Token mit Recht `read:packages`).
+
+Ohne GitHub geht es weiterhin lokal: Ordner nach `/mnt/user/appdata/datacollector-src` kopieren und `bash build-on-unraid.sh` ausführen.
+
+## Einrichtung in der WebUI
+
+1. **InfluxDB**-Reiter: URL (z. B. `http://<unraid-ip>:8086`), Organisation, Bucket, API-Token → *Verbindung testen* → *Speichern*.
+   Token in InfluxDB unter *Load Data → API Tokens* anlegen (Schreibrecht auf den Bucket genügt).
+2. **+ Neue Verbindung** → Typ *Siemens S7 (S7CommPlus)*, IP der SPS, TLS `auto`.
+3. **Variablen suchen** liest die Symboltabelle aus der SPS – Variablen anhaken und übernehmen. Oder **+ Variable** und Adresse eintippen.
+4. **Test lesen** prüft alles einmal, ohne zu schreiben. Dann **Starten**.
+
+### Adressen
+
+* Symbolisch (nur S7CommPlus, auch optimierte DBs): `Datenbaustein.Variable`, z. B. `PV_Daten.Leistung`, `Motor.Status.Ein`. Structs/Arrays werden in einzelne Felder zerlegt.
+* Absolut (beide S7-Typen): `DB1.DBD0` (REAL), `DB1.DBW4` (INT), `DB1.DBX6.0` (BOOL), `DB1.DBB7`, `MW10`, `M0.1`, `E0.0`/`I0.0`, `A0.0`/`Q0.0`.
+  Datentyp `auto` errät aus der Adresse (DBD → REAL, DBW → INT). Für DINT/DWORD/UINT etc. Typ explizit wählen.
+  Absolute Adressen in DBs funktionieren nur bei **nicht optimierten** Bausteinen.
+
+### So landen die Daten in InfluxDB
+
+* Measurement = Verbindungsname (oder eigenes, pro Verbindung oder Variable)
+* Tag `connection=<Verbindungsname>` + eigene Tags (z. B. `standort=keller`)
+* Feld = Variablenname, Wert × Faktor + Offset
+
+## TIA-Portal-Einstellungen für die S7-1214C G2
+
+* **S7CommPlus (empfohlen):** PUT/GET wird nicht gebraucht. Bei der G2 ist „Nur sichere PG/PC- und HMI-Kommunikation“ fest aktiv, deshalb TLS auf `auto` oder `an` lassen.
+* Für symbolischen Zugriff im DB bei den Variablen „Erreichbar aus HMI/OPC UA/Web API“ angehakt lassen.
+* Ist ein Zugriffsschutz/Passwort oder die lokale Benutzerverwaltung aktiv, Passwort (und ggf. Benutzer mit HMI-Zugriffsrecht) in der Verbindung eintragen.
+* **Fallback PUT/GET:** In den CPU-Eigenschaften „Zugriff über PUT/GET-Kommunikation durch entfernten Partner erlauben“ aktivieren, betroffene DBs auf „nicht optimiert“ stellen, Verbindungstyp *Siemens S7 (PUT/GET, klassisch)*, Rack 0 / Slot 1.
+
+Zertifikatsprüfung: Ohne CA-Datei bzw. Fingerprint wird das SPS-Zertifikat nicht geprüft (Verbindung trotzdem verschlüsselt). Wer prüfen will, legt das exportierte SPS-Zertifikat in `/mnt/user/appdata/datacollector/` ab und trägt `/data/<datei>.pem` als CA ein.
+
+## Neuen Verbindungstyp hinzufügen
+
+Datei `app/plugins/meintyp.py` anlegen:
+
+```python
+from .base import ConnectionPlugin, Field
+
+class MeinTyp(ConnectionPlugin):
+    type_id = "meintyp"
+    label = "Mein Gerät"
+    connection_fields = [Field("host", "IP-Adresse", required=True)]
+    variable_fields = [Field("register", "Register", "number", required=True)]
+
+    def connect(self): ...            # self.params enthält die Verbindungsfelder
+    def disconnect(self): ...
+    def read(self, variables):        # jede Variable: {"id", "name", <variable_fields>}
+        return {v["id"]: 42 for v in variables}
+```
+
+Image neu bauen, fertig – Formulare in der WebUI entstehen automatisch aus `connection_fields`/`variable_fields`.
+
+## Bibliotheken
+
+* [s7commplus](https://pypi.org/project/s7commplus/) 0.9.0 (S7CommPlus V1/V2-TLS/V3, symbolischer Zugriff). Getestet vom Autor an S7-1200 (FW 4.x) und S7-1500; die **S7-1200 G2 ist dort nicht ausdrücklich validiert**.
+* [python-snap7](https://pypi.org/project/python-snap7/) 3.8 (S7comm PUT/GET)
+* [influxdb-client](https://pypi.org/project/influxdb-client/) (InfluxDB 2.x; 1.8 über Kompatibilitäts-API)

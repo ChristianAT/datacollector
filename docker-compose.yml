@@ -1,0 +1,19 @@
+services:
+  datacollector:
+    image: ghcr.io/badfrog18/datacollector:latest
+    container_name: datacollector
+    restart: unless-stopped
+    ports:
+      - "8090:8080"
+    volumes:
+      - /mnt/user/appdata/datacollector:/data
+    environment:
+      - TZ=Europe/Vienna
+      # optional: Passwortschutz für die WebUI
+      # - WEBUI_USER=admin
+      # - WEBUI_PASSWORD=geheim
+      # optional: InfluxDB vorbelegen (sonst in der WebUI eintragen)
+      # - INFLUX_URL=http://192.168.x.x:8086
+      # - INFLUX_ORG=home
+      # - INFLUX_BUCKET=sps
+      # - INFLUX_TOKEN=...

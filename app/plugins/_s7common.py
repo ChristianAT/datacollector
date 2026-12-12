@@ -1,0 +1,126 @@
+"""Gemeinsame Hilfen für S7-Plugins: absolute Adressen parsen und Bytes dekodieren."""
+from __future__ import annotations
+
+import re
+import struct
+from dataclasses import dataclass
+
+DATATYPES = {
+    # name: (bytes, struct-format)
+    "BOOL": (1, None),
+    "BYTE": (1, ">B"), "USINT": (1, ">B"), "SINT": (1, ">b"), "CHAR": (1, None),
+    "WORD": (2, ">H"), "UINT": (2, ">H"), "INT": (2, ">h"),
+    "DWORD": (4, ">I"), "UDINT": (4, ">I"), "DINT": (4, ">i"), "REAL": (4, ">f"),
+    "LWORD": (8, ">Q"), "ULINT": (8, ">Q"), "LINT": (8, ">q"), "LREAL": (8, ">d"),
+}
+DATATYPE_NAMES = ["auto"] + list(DATATYPES)
+
+_DB_RE = re.compile(r"^DB(\d+)\.(?:DB([XBWD]))?(\d+)(?:\.(\d))?$", re.I)
+_AREA_RE = re.compile(r"^([MEIAQ])([BWD])?(\d+)(?:\.(\d))?$", re.I)
+
+
+@dataclass(frozen=True)
+class S7Address:
+    area: str      # DB | M | I | Q
+    db: int
+    byte: int
+    bit: int | None
+
+    def key(self):
+        return (self.area, self.db)
+
+
+def is_absolute(address: str) -> bool:
+    a = address.strip().replace(" ", "")
+    return bool(_DB_RE.match(a) or _AREA_RE.match(a))
+
+
+def parse_address(address: str) -> S7Address:
+    """Akzeptiert z. B. DB1.DBD4, DB1.DBX0.3, DB1.4, MW10, M0.1, E0.0/I0.0, A0.0/Q0.0."""
+    a = address.strip().replace(" ", "")
+    m = _DB_RE.match(a)
+    if m:
+        bit = int(m.group(4)) if m.group(4) is not None else None
+        return S7Address("DB", int(m.group(1)), int(m.group(3)), bit)
+    m = _AREA_RE.match(a)
+    if m:
+        area = {"E": "I", "A": "Q"}.get(m.group(1).upper(), m.group(1).upper())
+        bit = int(m.group(4)) if m.group(4) is not None else None
+        return S7Address(area, 0, int(m.group(3)), bit)
+    raise ValueError(f"Ungültige Adresse: {address!r}")
+
+
+def guess_type(address: str) -> str:
+    a = address.strip().upper()
+    if re.search(r"\.DBX|^[MEIAQ]\d+\.\d$|\.\d+\.\d$", a):
+        return "BOOL"
+    if ".DBB" in a or re.match(r"^[MEIAQ]B", a):
+        return "BYTE"
+    if ".DBW" in a or re.match(r"^[MEIAQ]W", a):
+        return "INT"
+    if ".DBD" in a or re.match(r"^[MEIAQ]D", a):
+        return "REAL"
+    raise ValueError(f"Datentyp für {address!r} bitte angeben")
+
+
+def size_of(dtype: str) -> int:
+    return DATATYPES[dtype][0]
+
+
+def decode(buf: bytes, offset: int, dtype: str, bit: int | None):
+    if dtype == "BOOL":
+        return bool((buf[offset] >> (bit or 0)) & 1)
+    if dtype == "CHAR":
+        return chr(buf[offset])
+    n, fmt = DATATYPES[dtype]
+    return struct.unpack(fmt, bytes(buf[offset:offset + n]))[0]
+
+
+def resolve(var: dict) -> tuple[S7Address, str]:
+    addr = parse_address(var["address"])
+    dtype = (var.get("datatype") or "auto").upper()
+    if dtype == "AUTO":
+        dtype = guess_type(var["address"])
+    if dtype not in DATATYPES:
+        raise ValueError(f"Unbekannter Datentyp {dtype}")
+    return addr, dtype
+
+
+def read_grouped(variables: list[dict], read_fn, max_span: int = 1024) -> dict:
+    """Fasst Variablen je Bereich zu wenigen Blockzugriffen zusammen.
+    read_fn(area, db, start, size) -> bytes"""
+    results: dict = {}
+    groups: dict = {}
+    for v in variables:
+        try:
+            addr, dtype = resolve(v)
+            groups.setdefault(addr.key(), []).append((v["id"], addr, dtype))
+        except Exception as e:
+            results[v["id"]] = e
+    for (area, db), items in groups.items():
+        items.sort(key=lambda x: x[1].byte)
+        chunk: list = []
+        start = end = 0
+        def flush():
+            if not chunk:
+                return
+            try:
+                buf = read_fn(area, db, start, end - start)
+                for vid, addr, dtype in chunk:
+                    results[vid] = decode(buf, addr.byte - start, dtype, addr.bit)
+            except Exception as e:
+                for vid, *_ in chunk:
+                    results[vid] = e
+        for item in items:
+            _, addr, dtype = item
+            item_end = addr.byte + size_of(dtype)
+            if chunk and item_end - start > max_span:
+                flush()
+                chunk = []
+            if not chunk:
+                start = addr.byte
+                end = item_end
+            end = max(end, item_end)
+            chunk.append(item)
+        flush()
+    return results

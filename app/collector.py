@@ -1,0 +1,228 @@
+"""Pro Verbindung ein Worker-Thread: verbinden, zyklisch lesen, Punkte an den InfluxWriter geben."""
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from datetime import datetime, timezone
+
+from influxdb_client import Point, WritePrecision
+
+from . import store
+from .influx import writer
+from .plugins import REGISTRY
+
+log = logging.getLogger(__name__)
+
+
+def _to_field_value(val):
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return val
+    if isinstance(val, datetime):
+        return val.isoformat()
+    return str(val)
+
+
+def _apply_scale(val, var):
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return val
+    scale, offset = var.get("scale", 1) or 1, var.get("offset", 0) or 0
+    if scale == 1 and offset == 0:
+        return val
+    return val * scale + offset
+
+
+def flatten(prefix, val):
+    """Structs/Arrays (dict/list) in einzelne Felder zerlegen."""
+    if isinstance(val, dict):
+        for k, v in val.items():
+            yield from flatten(f"{prefix}.{k}", v)
+    elif isinstance(val, (list, tuple)):
+        for i, v in enumerate(val):
+            yield from flatten(f"{prefix}[{i}]", v)
+    else:
+        yield prefix, val
+
+
+class Worker:
+    def __init__(self, conn: dict):
+        self.conn = conn
+        self.cid = conn["id"]
+        self._stop = threading.Event()
+        self.thread = threading.Thread(target=self._run, name=f"conn-{self.cid}", daemon=True)
+        self.state = {"state": "gestartet", "error": None, "last_read": None, "cycles": 0,
+                      "read_ms": None, "info": {}}
+        self.values: dict[int, dict] = {}
+        self.plugin = None
+
+    def start(self):
+        self.thread.start()
+
+    def stop(self):
+        self._stop.set()
+
+    def _connect(self):
+        cls = REGISTRY[self.conn["type"]]
+        self.plugin = cls(self.conn["params"])
+        self.state["state"] = "verbinde"
+        self.plugin.connect()
+        try:
+            self.state["info"] = self.plugin.info()
+        except Exception:
+            self.state["info"] = {}
+        self.state.update(state="verbunden", error=None)
+        log.info("[%s] verbunden", self.conn["name"])
+
+    def _disconnect(self):
+        if self.plugin:
+            try:
+                self.plugin.disconnect()
+            except Exception:
+                pass
+        self.plugin = None
+
+    def _run(self):
+        backoff = 2
+        interval = max(0.1, float(self.conn.get("interval_s") or 5))
+        while not self._stop.is_set():
+            if self.plugin is None:
+                try:
+                    self._connect()
+                    backoff = 2
+                except Exception as e:
+                    self._disconnect()
+                    self.state.update(state="fehler", error=f"Verbindung: {e}")
+                    log.warning("[%s] Verbindungsfehler: %s (nächster Versuch in %ss)", self.conn["name"], e, backoff)
+                    self._stop.wait(backoff)
+                    backoff = min(backoff * 2, 60)
+                    continue
+            t0 = time.monotonic()
+            try:
+                self._cycle()
+            except Exception as e:
+                self.state.update(state="fehler", error=f"Lesen: {e}")
+                log.warning("[%s] Lesefehler, verbinde neu: %s", self.conn["name"], e)
+                self._disconnect()
+                continue
+            elapsed = time.monotonic() - t0
+            self.state["read_ms"] = round(elapsed * 1000, 1)
+            self._stop.wait(max(0.0, interval - elapsed))
+        self._disconnect()
+        self.state["state"] = "gestoppt"
+
+    def _cycle(self):
+        variables = store.list_variables(self.cid, only_enabled=True)
+        if not variables:
+            self.state.update(state="verbunden", error="Keine aktiven Variablen")
+            return
+        flat_vars = [{**v["params"], "id": v["id"], "name": v["name"]} for v in variables]
+        results = self.plugin.read(flat_vars)
+        ts = time.time_ns() // 1_000_000
+        now = time.time()
+        points = []
+        errors = 0
+        conn_meas = self.conn.get("measurement") or self.conn["name"]
+        conn_tags = {"connection": self.conn["name"], **(self.conn.get("tags") or {})}
+        for v in variables:
+            val = results.get(v["id"], KeyError("kein Wert"))
+            if isinstance(val, Exception):
+                errors += 1
+                self.values[v["id"]] = {"value": None, "error": str(val), "ts": now}
+                continue
+            val = _apply_scale(val, v)
+            self.values[v["id"]] = {"value": val if isinstance(val, (int, float, bool, str)) else str(val),
+                                    "error": None, "ts": now}
+            p = Point(v.get("measurement") or conn_meas)
+            for k, tv in {**conn_tags, **(v.get("tags") or {})}.items():
+                p.tag(k, str(tv))
+            for fname, fval in flatten(v["name"], val):
+                p.field(fname, _to_field_value(_apply_scale(fval, v)))
+            p.time(ts, WritePrecision.MS)
+            points.append(p)
+        if points:
+            writer.add(points)
+        self.state["cycles"] += 1
+        self.state["last_read"] = now
+        if errors and errors == len(variables):
+            # alles fehlerhaft -> vermutlich Verbindung kaputt
+            raise RuntimeError(f"Alle {errors} Variablen fehlerhaft: {next(iter(self.values.values()))['error']}")
+        self.state.update(state="verbunden", error=f"{errors} Variable(n) mit Fehler" if errors else None)
+
+
+class Manager:
+    def __init__(self):
+        self.workers: dict[int, Worker] = {}
+        self.lock = threading.Lock()
+
+    def start_all(self):
+        for c in store.list_connections():
+            if c["enabled"]:
+                self.start(c["id"])
+
+    def start(self, cid):
+        with self.lock:
+            self._stop_locked(cid)
+            conn = store.get_connection(cid)
+            if not conn or conn["type"] not in REGISTRY:
+                return
+            w = Worker(conn)
+            self.workers[cid] = w
+            w.start()
+
+    def _stop_locked(self, cid):
+        w = self.workers.pop(cid, None)
+        if w:
+            w.stop()
+
+    def stop(self, cid):
+        with self.lock:
+            self._stop_locked(cid)
+
+    def restart_if_running(self, cid):
+        if cid in self.workers:
+            self.start(cid)
+
+    def stop_all(self):
+        with self.lock:
+            for cid in list(self.workers):
+                self._stop_locked(cid)
+
+    def status(self):
+        out = {}
+        for c in store.list_connections():
+            w = self.workers.get(c["id"])
+            out[c["id"]] = {"running": w is not None, **(w.state if w else {"state": "gestoppt"}),
+                            "values": {str(k): v for k, v in (w.values if w else {}).items()}}
+        return out
+
+
+manager = Manager()
+
+
+def test_connection(conn: dict, variables: list[dict]) -> dict:
+    """Einmal verbinden und alle (aktiven) Variablen lesen, ohne zu schreiben."""
+    cls = REGISTRY[conn["type"]]
+    plugin = cls(conn["params"])
+    t0 = time.monotonic()
+    plugin.connect()
+    try:
+        info = plugin.info()
+        flat = [{**v["params"], "id": v["id"], "name": v["name"]} for v in variables if v["enabled"]]
+        res = plugin.read(flat) if flat else {}
+        values = {str(k): ({"error": str(v)} if isinstance(v, Exception) else {"value": _apply_scale(v, next(x for x in variables if x["id"] == k)) if not isinstance(v, (dict, list)) else v})
+                  for k, v in res.items()}
+        return {"ok": True, "ms": round((time.monotonic() - t0) * 1000), "info": info, "values": values}
+    finally:
+        plugin.disconnect()
+
+
+def browse_connection(conn: dict) -> list[dict]:
+    cls = REGISTRY[conn["type"]]
+    plugin = cls(conn["params"])
+    plugin.connect()
+    try:
+        return plugin.browse()
+    finally:
+        plugin.disconnect()

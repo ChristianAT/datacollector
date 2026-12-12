@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Datencollector</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <h1>Datencollector</h1>
+  <nav>
+    <button data-view="conns" class="tab active">Verbindungen</button>
+    <button data-view="influx" class="tab">InfluxDB</button>
+    <button data-view="backup" class="tab">Sicherung</button>
+  </nav>
+  <div id="influxBadge" class="badge">InfluxDB: ?</div>
+</header>
+
+<main>
+  <!-- Verbindungen -->
+  <section id="view-conns" class="view">
+    <aside>
+      <button id="newConn" class="primary wide">+ Neue Verbindung</button>
+      <ul id="connList"></ul>
+    </aside>
+    <div id="connDetail" class="detail"><p class="muted">Verbindung links auswählen oder neu anlegen.</p></div>
+  </section>
+
+  <!-- InfluxDB -->
+  <section id="view-influx" class="view hidden">
+    <div class="card narrow">
+      <h2>InfluxDB-Ziel</h2>
+      <p class="muted">InfluxDB 2.x: URL, Organisation, Bucket und API-Token.<br>
+        InfluxDB 1.8: Token als <code>benutzer:passwort</code>, Bucket als <code>datenbank/autogen</code>, Organisation leer.</p>
+      <form id="influxForm">
+        <label>URL <input name="url" placeholder="http://192.168.1.10:8086" required></label>
+        <label>Organisation <input name="org"></label>
+        <label>Bucket <input name="bucket" required></label>
+        <label>Token <input name="token" type="password" autocomplete="off"></label>
+        <label>Sendeintervall (s) <input name="flush_interval_s" type="number" step="0.5" value="2"></label>
+        <div class="row">
+          <button type="submit" class="primary">Speichern</button>
+          <button type="button" id="influxTest">Verbindung testen</button>
+        </div>
+      </form>
+      <pre id="influxResult" class="result"></pre>
+    </div>
+  </section>
+
+  <!-- Sicherung -->
+  <section id="view-backup" class="view hidden">
+    <div class="card narrow">
+      <h2>Konfiguration sichern</h2>
+      <p><a href="/api/export" class="button">Export als JSON herunterladen</a> <span class="muted">(ohne InfluxDB-Token)</span></p>
+      <h2>Konfiguration einspielen</h2>
+      <input type="file" id="importFile" accept="application/json">
+      <label class="inline"><input type="checkbox" id="importReplace"> Bestehende Verbindungen ersetzen</label>
+      <button id="importBtn">Importieren</button>
+      <pre id="importResult" class="result"></pre>
+    </div>
+  </section>
+</main>
+
+<template id="tplConn">
+  <div class="card">
+    <div class="row space">
+      <h2 class="cname"></h2>
+      <div class="row">
+        <span class="state badge"></span>
+        <button class="startBtn primary">Starten</button>
+        <button class="stopBtn">Stoppen</button>
+        <button class="testBtn">Test lesen</button>
+        <button class="browseBtn">Variablen suchen</button>
+        <button class="delBtn danger">Löschen</button>
+      </div>
+    </div>
+    <p class="error"></p>
+    <details class="settings">
+      <summary>Einstellungen</summary>
+      <form class="connForm grid"></form>
+    </details>
+    <pre class="result"></pre>
+  </div>
+  <div class="card">
+    <div class="row space"><h2>Variablen</h2><button class="addVar primary">+ Variable</button></div>
+    <table class="vars">
+      <thead><tr><th>Aktiv</th><th>Name (Feld)</th><th>Adresse / Parameter</th><th>Wert</th><th>Zeit</th><th></th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </div>
+  <div class="card browse hidden">
+    <div class="row space"><h2>Gefundene Variablen</h2>
+      <div class="row"><input class="browseFilter" placeholder="Filter…"><button class="browseAdd primary">Ausgewählte übernehmen</button></div></div>
+    <div class="browseList"></div>
+  </div>
+</template>
+
+<dialog id="dlg">
+  <form method="dialog" id="dlgForm" class="grid"></form>
+</dialog>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
