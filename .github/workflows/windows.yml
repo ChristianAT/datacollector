@@ -58,6 +58,12 @@ jobs:
         run: |
           $v = (Select-String -Path app/main.py -Pattern '^VERSION = "(.+)"').Matches[0].Groups[1].Value
           "version=$v" >> $env:GITHUB_OUTPUT
+      - name: Prüfsumme für die Update-Funktion
+        shell: pwsh
+        run: |
+          $h = (Get-FileHash dist\Datencollector.exe -Algorithm SHA256).Hash.ToLower()
+          "$h  Datencollector.exe" | Set-Content -Encoding ascii dist\SHA256SUMS.txt
+          Get-Content dist\SHA256SUMS.txt
       - name: Release v<Version> anlegen bzw. EXE aktualisieren
         if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
@@ -65,7 +71,9 @@ jobs:
           tag_name: v${{ steps.ver.outputs.version }}
           name: Datencollector ${{ steps.ver.outputs.version }}
           target_commitish: ${{ github.sha }}
-          files: dist/Datencollector.exe
+          files: |
+            dist/Datencollector.exe
+            dist/SHA256SUMS.txt
           overwrite_files: true
           make_latest: true
           body: |

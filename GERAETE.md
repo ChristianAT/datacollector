@@ -1,6 +1,6 @@
 # Unterstützte Geräte und Verbindungen
 
-Stand: v0.18.1 (Dezember 2026). Diese Liste zeigt, welche Geräte der Datencollector lesen kann, über welche Schnittstelle und wie weit das geprüft ist.
+Stand: v0.19.0 (Dezember 2026). Diese Liste zeigt, welche Geräte der Datencollector lesen kann, über welche Schnittstelle und wie weit das geprüft ist.
 
 **Teststand**
 * ✅ **Echt im Einsatz:** im eigenen Betrieb an echter Hardware bzw. echtem Dienst bestätigt.
@@ -19,6 +19,13 @@ Wer ein Gerät erfolgreich (oder erfolglos) betreibt: bitte als Issue melden, da
 | Jedes Modbus-RTU-Gerät | Modbus RTU (RS485) | USB-RS485-Adapter oder RS485-zu-TCP | 🧪 |
 | OPC-UA-Server (SPS, Leitsysteme, Gateways) | OPC UA | TCP 4840, None/Sign/SignAndEncrypt | 🧪 |
 | Netzwerkgeräte, USV, Drucker, Switches | SNMP v1/v2c/v3 | UDP 161 | 🧪 |
+
+## Gebäudeautomation
+
+| Gerät | Verbindung | Schnittstelle | Teststand |
+|---|---|---|---|
+| KNX über IP-Schnittstelle (MDT, Weinzierl, Gira, Siemens, ABB …) | KNX (KNXnet/IP), Tunneling UDP/TCP | UDP/TCP 3671, optional KNX IP Secure | 🧪 (gegen knxd) |
+| KNX-IP-Router | KNX (KNXnet/IP), Routing | Multicast 224.0.23.12 | 🧪 |
 
 ## Wechselrichter und Zähler (PV)
 
@@ -87,7 +94,6 @@ Wer ein Gerät erfolgreich (oder erfolglos) betreibt: bitte als Issue melden, da
 | Huawei SUN2000, Kostal, Victron, Growatt, GoodWe, Sungrow, SolaX | Modbus-Vorlagen für Wechselrichter |
 | Lambda, iDM, Stiebel Eltron, Nibe, Ochsner | Modbus-Vorlagen für Wärmepumpen |
 | Viessmann, Vaillant, Daikin | wird geprüft (teils nur Cloud bzw. eigenes Protokoll) |
-| KNX/IP | eigene Verbindung |
 | BACnet/IP | eigene Verbindung |
 | EtherNet/IP (Allen-Bradley u. a.) | eigene Verbindung |
 

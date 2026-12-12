@@ -261,6 +261,18 @@ def message_yesno(text: str) -> bool:
         return False
 
 
+def _wait_for_pid(pid: int, timeout_s: int):
+    try:
+        import ctypes
+        k = ctypes.windll.kernel32
+        h = k.OpenProcess(0x00100000, False, int(pid))   # SYNCHRONIZE
+        if h:
+            k.WaitForSingleObject(h, timeout_s * 1000)
+            k.CloseHandle(h)
+    except Exception:
+        time.sleep(3)
+
+
 def already_running() -> bool:
     """Ein Programm pro Benutzer (benannter Mutex)."""
     try:
@@ -290,7 +302,10 @@ def main():
     ap.add_argument("--quiet", action="store_true", help="keine Meldungsfenster (für Skripte)")
     ap.add_argument("--set-password", nargs=2, metavar=("BENUTZER", "PASSWORT"),
                     help="Notfall: lokalen Admin anlegen bzw. Passwort zurücksetzen")
+    ap.add_argument("--wait-pid", type=int, help=argparse.SUPPRESS)  # nach Update: auf Ende der alten Version warten
     args = ap.parse_args()
+    if args.wait_pid:
+        _wait_for_pid(args.wait_pid, 30)
 
     if args.set_password:
         from app import win_service as _ws
@@ -406,7 +421,7 @@ def main():
             ok_gui = False
         drivers = {}
         for mod in ("pymssql", "pymysql", "psycopg", "s7commplus", "s7", "pymodbus", "paho.mqtt.client", "influxdb_client", "asyncua.sync",
-                    "win32serviceutil", "servicemanager", "apprise", "requests", "requests.auth", "pysnmp.hlapi.v3arch.asyncio", "serial", "serial.urlhandler.protocol_socket", "ldap3"):
+                    "win32serviceutil", "servicemanager", "apprise", "requests", "requests.auth", "pysnmp.hlapi.v3arch.asyncio", "serial", "serial.urlhandler.protocol_socket", "ldap3", "xknx", "xknx.io", "xknx.dpt"):
             try:
                 __import__(mod)
                 drivers[mod] = "ok"
@@ -427,7 +442,7 @@ def main():
         thread.join(10)
         need = {"s7plus", "s7putget", "modbus_tcp", "mqtt", "opcua", "simulator", "mssql", "mariadb", "postgres",
                 "http_json", "shelly", "tasmota", "homeassistant", "ipsymcon",
-                "modbus_rtu", "snmp", "sml_d0", "tasmota_meter", "aiontheedge", "fronius_api", "evcc", "keba", "goe"}
+                "modbus_rtu", "snmp", "sml_d0", "tasmota_meter", "aiontheedge", "fronius_api", "evcc", "keba", "goe", "knx"}
         return 0 if need <= set(plugins) and len(ttypes) == 4 and ok_ui and ok_gui and ok_drivers and ok_auth else 2
 
     if args.no_window:

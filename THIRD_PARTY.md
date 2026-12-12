@@ -19,6 +19,7 @@ installieren sie unverändert aus PyPI.
 | PyMySQL | MariaDB/MySQL | MIT |
 | psycopg, psycopg-binary | PostgreSQL | LGPL-3.0 |
 | ldap3 | Anmeldung mit Domänenkonto (Active Directory/LDAP) | LGPL-3.0 |
+| xknx, ifaddr | KNX (KNXnet/IP) | MIT |
 | apprise | Benachrichtigungen | BSD-2-Clause |
 | uPlot (in `app/static/`) | Verlaufsdiagramme | MIT (siehe `uPlot.LICENSE`) |
 | pywebview, pystray, Pillow, pywin32 | nur Windows-Programm | BSD-3-Clause, LGPL-3.0, MIT-CMU, PSF |

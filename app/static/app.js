@@ -653,4 +653,35 @@ $("#pwBtn").onclick = () => openDialog(`<h2 class="full">Passwort ändern</h2>
   });
 $("#noAuthGo").onclick = e => { e.preventDefault(); $(".tab[data-view=users]").click(); };
 
-loadMe().then(ok => { if (ok) { loadAll().then(refreshStatus); setInterval(refreshStatus, 2000); } });
+// ---------- Updates (nur Admin) ----------
+const KIND = {docker: "Docker/Unraid", "linux-service": "Linux-Dienst", windows: "Windows-Programm", "windows-service": "Windows-Dienst", python: "Python"};
+function showUpdate(u) {
+  const when = u.checked_at ? new Date(u.checked_at * 1000).toLocaleString("de-AT") : "noch nie";
+  $("#updInfo").textContent = `Installiert: ${u.current} (${KIND[u.kind] || u.kind}) · Neueste: ${u.latest || "?"} · zuletzt gesucht: ${when}`
+    + (u.error ? ` · Fehler: ${u.error}` : "");
+  $("#updEnabled").checked = u.enabled;
+  $("#updEnabled").disabled = u.env_disabled;
+  $("#updInstall").classList.toggle("hidden", !u.can_install);
+  $("#updInstall").disabled = ["installing", "restarting"].includes(u.status);
+  $("#updHowto").textContent = u.newer ? u.howto : "";
+  $("#updNotesBox").classList.toggle("hidden", !(u.newer && u.notes));
+  $("#updNotes").textContent = u.notes || "";
+  $("#updResult").textContent = u.status === "error" ? "Update fehlgeschlagen: " + u.error : (u.message || (u.newer ? "" : "Aktuell."));
+  $("#updBanner").classList.toggle("hidden", !u.newer);
+  $("#updBannerText").textContent = u.newer ? `Version ${u.latest} ist verfügbar (installiert: ${u.current}).` : "";
+}
+async function loadUpdate() { try { showUpdate(await api("/api/update")); } catch (e) { /* kein Admin */ } }
+$("#updCheck").onclick = async () => { $("#updResult").textContent = "Suche …"; showUpdate(await api("/api/update/check", {method: "POST"})); };
+$("#updEnabled").onchange = async e => showUpdate(await api("/api/update/settings", {method: "PUT", body: {enabled: e.target.checked}}));
+$("#updBannerGo").onclick = e => { e.preventDefault(); $(".tab[data-view=backup]").click(); };
+$("#updInstall").onclick = async () => {
+  if (!confirm("Neue Version laden, Prüfsumme prüfen und das Programm neu starten?")) return;
+  try { showUpdate(await api("/api/update/install", {method: "POST"})); } catch (e) { $("#updResult").textContent = e.message; return; }
+  const t = setInterval(async () => {
+    try { const u = await api("/api/update"); showUpdate(u); if (u.status === "error") clearInterval(t);
+          if (!u.newer && u.status !== "restarting") { clearInterval(t); location.reload(); } }
+    catch (e) { $("#updResult").textContent = "Neustart läuft … die Seite lädt gleich neu."; }
+  }, 2000);
+};
+
+loadMe().then(ok => { if (ok) { loadAll().then(refreshStatus); setInterval(refreshStatus, 2000); if (ME.role === "admin") loadUpdate(); } });

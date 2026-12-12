@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field as PField
 
-from . import auth, secretutil, store
+from . import auth, secretutil, store, updates
 from .collector import browse_connection, manager, test_connection
 from .plugins import REGISTRY, load_plugins
 from .targets import TARGET_TYPES, targets
@@ -29,7 +29,7 @@ logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("datacollector")
 STATIC = os.path.join(os.path.dirname(__file__), "static")
-VERSION = "0.18.2"
+VERSION = "0.19.0"
 
 
 @asynccontextmanager
@@ -45,6 +45,7 @@ async def lifespan(app):
     monitor.start()
     store.secure_files()
     auth.announce_setup()
+    updates.start(VERSION)
     log.info("Datencollector %s gestartet", VERSION)
     yield
     manager.stop_all()
@@ -84,7 +85,7 @@ VIEWER_OK = [("GET", r"/ansicht"), ("GET", r"/api/me"), ("POST", r"/api/logout")
 ADMIN_ONLY = [("*", r"/api/users.*"), ("*", r"/api/auth/.*"), ("GET", r"/api/audit"),
               ("POST", r"/api/targets.*"), ("PUT", r"/api/targets/.*"), ("DELETE", r"/api/targets/.*"),
               ("*", r"/api/notify.*"), ("PUT", r"/api/buffer"), ("GET", r"/api/export"), ("POST", r"/api/import"),
-              ("*", r"/api/web-access")]
+              ("*", r"/api/web-access"), ("*", r"/api/update.*")]
 # Aufrufe, die nur lesen, obwohl sie POST sind (nicht ins Änderungsprotokoll)
 READ_POSTS = [r"/api/history", r"/api/views/\d+/history", r"/api/connections/\d+/test", r"/api/connections/\d+/browse",
               r"/api/targets/test", r"/api/notify/test", r"/api/auth/ldap/test", r"/api/login", r"/api/logout"]
@@ -143,7 +144,8 @@ AUDIT_TEXT = [
     (r"/api/buffer", "Puffer geändert"), (r"/api/import", "Konfiguration eingespielt"),
     (r"/api/users.*", "Benutzer geändert"), (r"/api/auth/.*", "Domänen-Anmeldung geändert"),
     (r"/api/views.*", "Ansicht geändert"), (r"/api/me/password", "eigenes Passwort geändert"),
-    (r"/api/web-access", "Web-Zugang geändert"),
+    (r"/api/web-access", "Web-Zugang geändert"), (r"/api/update/install", "Update installiert"),
+    (r"/api/update/settings", "Update-Suche geändert"),
 ]
 
 
@@ -1301,3 +1303,33 @@ def login_page():
 @app.get("/ansicht")
 def viewer_page():
     return FileResponse(os.path.join(STATIC, "ansicht.html"), headers={"Cache-Control": "no-cache"})
+
+
+# ---------- Updates ----------
+@app.get("/api/update")
+def api_update():
+    return updates.state()
+
+
+@app.post("/api/update/check")
+async def api_update_check():
+    return await run_in_threadpool(updates.check)
+
+
+class UpdateSettings(BaseModel):
+    enabled: bool
+
+
+@app.put("/api/update/settings")
+def api_update_settings(s: UpdateSettings):
+    updates.set_enabled(s.enabled)
+    return updates.state()
+
+
+@app.post("/api/update/install")
+def api_update_install():
+    try:
+        updates.install(os.path.dirname(os.path.abspath(os.environ.get("COLLECTOR_DB", "/data/collector.db"))))
+    except RuntimeError as e:
+        raise HTTPException(400, str(e))
+    return updates.state()

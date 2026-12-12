@@ -22,6 +22,7 @@
   <div class="row usermenu"><span id="who" class="muted"></span>
     <button id="pwBtn" class="hidden">Passwort ändern</button><button id="logoutBtn" class="hidden">Abmelden</button></div>
 </header>
+<div id="updBanner" class="banner hidden"><span id="updBannerText"></span><a href="#" id="updBannerGo">Details</a></div>
 <div id="noAuthBanner" class="banner hidden">Noch kein Benutzer angelegt – im Browser ist die Oberfläche gesperrt, bis ein Admin existiert.
   <a href="#" id="noAuthGo">Jetzt einen Admin-Benutzer anlegen</a></div>
 
@@ -118,6 +119,16 @@
       <label class="inline"><input type="checkbox" id="importReplace"> Bestehende Verbindungen ersetzen</label>
       <button id="importBtn">Importieren</button>
       <pre id="importResult" class="result"></pre>
+    </div>
+    <div class="card narrow" id="updCard">
+      <h2>Updates</h2>
+      <p id="updInfo" class="muted">…</p>
+      <label class="inline"><input type="checkbox" id="updEnabled"> Automatisch nach Updates suchen (alle 12 Stunden)</label>
+      <p class="help">Fragt nur die neueste Versionsnummer bei GitHub ab. Es werden keine Daten über diese Installation gesendet.</p>
+      <div class="row"><button id="updCheck">Jetzt suchen</button><button id="updInstall" class="primary hidden">Jetzt installieren</button></div>
+      <p id="updHowto" class="help"></p>
+      <details id="updNotesBox" class="hidden"><summary>Änderungen der neuen Version</summary><pre id="updNotes" class="result"></pre></details>
+      <pre id="updResult" class="result"></pre>
     </div>
   </section>
   <!-- Benutzer -->

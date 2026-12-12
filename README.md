@@ -2,7 +2,7 @@
 
 Liest Werte aus Geräten und schreibt sie in eine oder mehrere Datenbanken. Läuft als Docker-Container (z. B. auf Unraid), als Windows-Programm oder direkt auf einem Raspberry Pi.
 
-* **Quellen (Verbindungen):** Siemens S7 (S7CommPlus), Siemens S7 (PUT/GET), Modbus TCP mit Gerätevorlagen (SMA, Fronius, SolarEdge/SunSpec, Eastron, Wallboxen KEBA, Alfen, Phoenix/Wallbe, Webasto, Mennekes), Modbus RTU (RS485), MQTT, OPC UA, SNMP, Fronius (Solar API), KEBA-Wallbox (UDP), go-e Charger, evcc, HTTP/REST (JSON), Shelly, Tasmota, Home Assistant, IP-Symcon, Stromzähler-Lesekopf (SML/D0, USB/TCP/WLAN), Wasserzähler (AI-on-the-Edge), SQL-Abfragen (MSSQL/MariaDB/PostgreSQL), Simulator
+* **Quellen (Verbindungen):** Siemens S7 (S7CommPlus), Siemens S7 (PUT/GET), Modbus TCP mit Gerätevorlagen (SMA, Fronius, SolarEdge/SunSpec, Eastron, Wallboxen KEBA, Alfen, Phoenix/Wallbe, Webasto, Mennekes), Modbus RTU (RS485), MQTT, OPC UA, SNMP, Fronius (Solar API), KEBA-Wallbox (UDP), go-e Charger, evcc, HTTP/REST (JSON), Shelly, Tasmota, Home Assistant, IP-Symcon, KNX (KNXnet/IP), Stromzähler-Lesekopf (SML/D0, USB/TCP/WLAN), Wasserzähler (AI-on-the-Edge), SQL-Abfragen (MSSQL/MariaDB/PostgreSQL), Simulator
 * **Geräteliste:** alle unterstützten Geräte mit Schnittstelle und Teststand stehen in [GERAETE.md](GERAETE.md).
 * **Ziele (Datenbanken):** InfluxDB 2.x, Microsoft SQL Server, MariaDB/MySQL, PostgreSQL – pro Verbindung auswählbar
 * **Verlauf und Benutzer:** Diagramme direkt aus der Datenbank, voreingestellte Ansichten für Betrachter im Browser, Benutzerverwaltung mit Rollen (Admin/Bearbeiter/Betrachter) und Anmeldung mit Active-Directory-Konto
@@ -19,6 +19,7 @@ Alles wird über die Weboberfläche eingerichtet: Verbindung anlegen, Variablen 
 | `app/diskqueue.py` | Festplatten-Puffer bei Datenbank-Ausfall (`/data/puffer/`) |
 | `app/notify.py` | Benachrichtigungen bei Störungen |
 | `app/auth.py` | Benutzer, Rollen, Anmeldung (lokal und Active Directory/LDAP), Ansichten, Änderungsprotokoll |
+| `app/updates.py` | Update-Suche (alle Versionen) und Update mit einem Klick (Windows) |
 | `app/store.py` | Konfiguration in SQLite unter `/data/collector.db` |
 | `app/plugins/` | Verbindungstypen. Jede Datei = ein Typ, wird automatisch geladen |
 | `app/static/` | Weboberfläche |
@@ -226,6 +227,16 @@ Eigene Variablen können zwei neue Felder nutzen: **Skalierungsregister (SunSpec
 * Bei Security ≠ None erzeugt der Collector ein eigenes Client-Zertifikat (`/data/opcua/client_cert.der`, unter Windows im Datenordner). Viele Server (z. B. S7-1500, KEPServer) lehnen es beim ersten Mal ab – dann im Server unter „abgelehnte Zertifikate“ als vertrauenswürdig markieren.
 * Alle Werte einer Verbindung werden in einer Anfrage gelesen; einzelne fehlerhafte Knoten (z. B. `BadNodeIdUnknown`) blockieren die anderen nicht.
 
+## KNX
+
+Verbindungstyp **KNX (KNXnet/IP)** über eine KNX-IP-Schnittstelle oder einen KNX-IP-Router:
+* **Verbindungsart:** *Tunneling (UDP)* für die meisten IP-Schnittstellen (MDT, Weinzierl, Gira, Siemens …), *Tunneling (TCP)* für neuere Schnittstellen und KNX Secure, *Routing (Multicast)* für IP-Router, *Automatisch* sucht eine Schnittstelle im Netz. Unter Docker braucht Routing und die automatische Suche das Netzwerk `host`; Tunneling geht auch im normalen Bridge-Netz.
+* **Variablen:** Gruppenadresse (z. B. `1/2/3`) und Datenpunkttyp (DPT) wie in der ETS, z. B. 9.001 Temperatur, 14.056 Leistung, 13.013 Energie kWh, 1.001 Schalten. *auto* rät nur aus der Telegrammlänge, besser den DPT angeben.
+* Der Collector **hört alle Gruppentelegramme mit** und schreibt je Zyklus den letzten Wert (oder nur bei neuen Telegrammen). *Leseanfragen senden*: „nur beim Start“ (Standard) holt fehlende Werte einmal ab, „jeder Zyklus“ fragt regelmäßig (Bus-Last beachten, Intervall nicht zu kurz). Antworten kommen nur von Objekten mit gesetztem Lese-Flag.
+* **Suchen** hört 20 s am Bus mit und listet alle gesehenen Gruppenadressen mit Wert und vermutetem DPT zum Übernehmen.
+* **KNX IP Secure:** Keyring (`.knxkeys`) aus der ETS exportieren, in den Datenordner legen (z. B. `/data/haus.knxkeys`) und Pfad + Keyring-Passwort eintragen.
+* Es wird nie auf den Bus geschrieben, nur gelesen (Leseanfragen, max. 20 Telegramme/s).
+
 ## Fronius
 
 Zwei Wege, je nach Geschmack auch beide gleichzeitig:
@@ -367,6 +378,13 @@ class MeinTyp(ConnectionPlugin):
 `read()` liefert pro Variable einen Wert oder eine Exception; fehlt eine Variable im Ergebnis, wird für sie in diesem Zyklus nichts geschrieben. Optional `supports_browse = True` und `browse()` für „Variablen suchen“.
 
 Image neu bauen, fertig – Formulare in der WebUI entstehen automatisch aus `connection_fields`/`variable_fields`.
+
+## Updates
+
+Der Collector fragt alle 12 Stunden bei GitHub nach der neuesten Version (nur die Versionsnummer, es werden keine Daten über die Installation gesendet). Ist eine neuere da, erscheint für Admins oben ein Hinweis, im Log eine Meldung und, falls eingerichtet, eine Benachrichtigung. Einstellungen und *Jetzt suchen* im Reiter **Sicherung → Updates**; ganz abschalten mit der Umgebungsvariable `UPDATE_CHECK=0`.
+* **Windows (Programm und Dienst):** *Jetzt installieren* lädt `Datencollector.exe` aus dem GitHub-Release, prüft sie gegen `SHA256SUMS.txt` desselben Releases, tauscht die EXE aus und startet neu (der Dienst wird von Windows automatisch neu gestartet). Bei falscher Prüfsumme wird nichts geändert. Die alte Version bleibt bis zum nächsten Start als `Datencollector.exe.old` liegen.
+* **Docker/Unraid:** nur Hinweis, das Update läuft wie gewohnt über Unraid (*Nach Updates suchen → Update anwenden*).
+* **Raspberry Pi/Linux:** nur Hinweis; Update mit demselben Befehl wie die Installation (`curl … install.sh | sudo bash`), Daten bleiben erhalten. Der Dienst selbst hat absichtlich keine Rechte, sich auszutauschen.
 
 ## Sicherheit
 

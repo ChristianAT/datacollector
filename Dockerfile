@@ -1,7 +1,7 @@
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
-    COLLECTOR_DB=/data/collector.db TZ=Europe/Vienna PORT=8080 PUID=99 PGID=100
+    COLLECTOR_DB=/data/collector.db TZ=Europe/Vienna PORT=8080 PUID=99 PGID=100 DC_RUNTIME=docker
 
 WORKDIR /opt/datacollector
 COPY requirements.txt .

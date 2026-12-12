@@ -85,6 +85,7 @@ Type=simple
 User=$SERVICE_USER
 WorkingDirectory=$INSTALL_DIR
 Environment=COLLECTOR_DB=$DATA_DIR/collector.db
+Environment=DC_RUNTIME=linux-service
 EnvironmentFile=/etc/default/datacollector
 ExecStart=$INSTALL_DIR/venv/bin/python -m app.run
 Restart=always

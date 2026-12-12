@@ -71,6 +71,7 @@ def _service_class():
 
         def SvcDoRun(self):
             servicemanager.LogInfoMsg(f"{SERVICE_NAME} startet")
+            os.environ["DC_RUNTIME"] = "windows-service"   # Update-Funktion: Neustart über den Dienst
             from app import win_main
             port, host = _args_from_cmdline()
             ddir = service_data_dir()
