@@ -25,8 +25,12 @@ th{font-size:12px;color:var(--muted);font-weight:500}td.val{font-variant-numeric
 .error{color:var(--err);margin:4px 0;min-height:0}.muted{color:var(--muted)}
 .result{white-space:pre-wrap;background:var(--bg);padding:8px;border-radius:6px;max-height:300px;overflow:auto;font-size:12px}.result:empty{display:none}
 .verr{color:var(--err);font-size:12px}
-.browseList{max-height:400px;overflow:auto;font-family:ui-monospace,monospace;font-size:12px}
-.browseList .bgroup{font-family:var(--font,inherit);font-weight:600;font-size:13px;margin:10px 0 4px;color:var(--fg)}
+.browseList{max-height:560px;overflow:auto;font-family:ui-monospace,monospace;font-size:12px}
+.browseList .bgroup{display:flex;align-items:center;gap:6px;font-family:var(--font,inherit);font-weight:600;font-size:13px;margin:8px 0 3px;color:var(--fg)}
+.browseList .gtoggle{cursor:pointer;user-select:none}
+.browseList .lvl1{margin-left:20px}
+.browseList .lvl2{margin-left:40px}
+.browseList .bgroup.lvl0{margin-top:12px}
 .browseList label{flex-direction:row;gap:6px;margin:0;color:var(--fg)}
 dialog{border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--fg);width:min(640px,95vw)}
 dialog::backdrop{background:#0006}code{font-size:12px}

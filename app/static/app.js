@@ -389,26 +389,65 @@ async function doBrowse(c, box, btn) {
 }
 
 function showFound(c, box, items, msg) {
-  const r = {items};
   flash(box, msg);
   const card = $(".browse", box); card.classList.remove("hidden");
   const key = it => JSON.stringify(it.params);
-  const pkeys = Object.keys(r.items[0]?.params || {});
+  const pkeys = Object.keys(items[0]?.params || {});
   const have = new Set(c.variables.map(v => key({params: Object.fromEntries(pkeys.map(k => [k, v.params[k] ?? (k === "datatype" ? "auto" : k === "rate" ? "Wert" : "")]))})));
+  const SEL = new Set(), CLOSED = new Set();
+  const free = n => !have.has(key(items[n]));
+  const parts = i => (i.group || "").split(" › ").filter(Boolean);
+  let visible = [];
+  const count = () => { $(".browseCount", card).textContent = `${SEL.size} ausgewählt`; };
+  const boxState = (el, ns) => {           // Gruppen-Häkchen: an, aus oder teilweise
+    const f = ns.filter(free), k = f.filter(n => SEL.has(n)).length;
+    el.checked = f.length > 0 && k === f.length; el.indeterminate = k > 0 && k < f.length; el.disabled = !f.length;
+  };
   const render = () => {
     const q = $(".browseFilter", card).value.toLowerCase();
-    let grp = null;
-    $(".browseList", card).innerHTML = r.items.map((i, n) => [i, n]).filter(([i]) => !q || i.label.toLowerCase().includes(q) || (i.group || "").toLowerCase().includes(q)).slice(0, 3000).map(([i, n]) => {
-      const head = i.group && i.group !== grp ? `<div class="bgroup">${esc(grp = i.group)}</div>` : "";
-      return head + `<label><input type="checkbox" value="${n}"${have.has(key(i)) ? " disabled" : ""}> ${esc(i.label)} <span class="muted">${esc(i.info)}</span></label>`;
-    }).join("");
+    visible = items.map((i, n) => n).filter(n => { const i = items[n];
+      return !q || i.label.toLowerCase().includes(q) || (i.group || "").toLowerCase().includes(q) || (i.info || "").toLowerCase().includes(q); }).slice(0, 5000);
+    const groups = new Map();              // Pfad-Präfix -> Indizes
+    visible.forEach(n => { const p = parts(items[n]); for (let d = 1; d <= p.length; d++) {
+      const k = p.slice(0, d).join(" › "); (groups.get(k) || groups.set(k, []).get(k)).push(n); } });
+    let html = "", prev = [];
+    visible.forEach(n => {
+      const i = items[n], p = parts(i);
+      let d = 0; while (d < p.length && d < prev.length && p[d] === prev[d]) d++;
+      for (let lvl = d; lvl < p.length; lvl++) {
+        const k = p.slice(0, lvl + 1).join(" › "), hidden = p.slice(0, lvl).some((_, j) => CLOSED.has(p.slice(0, j + 1).join(" › ")));
+        if (hidden) continue;
+        const open = !CLOSED.has(k);
+        html += `<div class="bgroup lvl${Math.min(lvl, 2)}"><input type="checkbox" class="gsel" data-g="${esc(k)}">`
+          + `<span class="gtoggle" data-g="${esc(k)}">${open ? "▾" : "▸"} ${esc(p[lvl])}</span> <span class="muted">(${groups.get(k).length})</span></div>`;
+      }
+      prev = p;
+      if (p.some((_, j) => CLOSED.has(p.slice(0, j + 1).join(" › ")))) return;
+      html += `<label class="lvl${Math.min(p.length, 2)}"><input type="checkbox" class="isel" value="${n}"${free(n) ? (SEL.has(n) ? " checked" : "") : " disabled"}> ${esc(i.label)} <span class="muted">${esc(i.info)}</span></label>`;
+    });
+    $(".browseList", card).innerHTML = html || `<p class="muted">Nichts gefunden.</p>`;
+    $$(".gsel", card).forEach(el => boxState(el, groups.get(el.dataset.g)));
+    $$(".gsel", card).forEach(el => el.onchange = () => {
+      groups.get(el.dataset.g).filter(free).forEach(n => el.checked ? SEL.add(n) : SEL.delete(n)); render(); });
+    $$(".gtoggle", card).forEach(el => el.onclick = () => {
+      CLOSED.has(el.dataset.g) ? CLOSED.delete(el.dataset.g) : CLOSED.add(el.dataset.g); render(); });
+    $$(".isel", card).forEach(el => el.onchange = () => { el.checked ? SEL.add(+el.value) : SEL.delete(+el.value);
+      $$(".gsel", card).forEach(g => boxState(g, groups.get(g.dataset.g))); count(); });
+    count();
   };
-  $(".browseFilter", card).oninput = render; render();
+  $(".browseFilter", card).value = "";
+  $(".browseFilter", card).oninput = render;
+  $(".browseAll", card).onclick = () => { visible.filter(free).forEach(n => SEL.add(n)); render(); };
+  $(".browseNone", card).onclick = () => { SEL.clear(); render(); };
+  $(".browseFold", card).onclick = () => {
+    const all = new Set(items.flatMap(i => { const p = parts(i); return p.map((_, d) => p.slice(0, d + 1).join(" › ")); }));
+    if (CLOSED.size) CLOSED.clear(); else all.forEach(g => CLOSED.add(g)); render(); };
+  render();
   $(".browseAdd", card).onclick = async () => {
-    const sel = $$(".browseList input:checked", card).map(i => r.items[+i.value]);
+    const sel = [...SEL].sort((a, b) => a - b).map(n => items[n]);
     if (!sel.length) return;
-    const items = sel.map(i => ({name: i.name.replace(/[^\p{L}\p{N}_.\[\]-]/gu, "_"), enabled: true, measurement: "", tags: {}, scale: i.scale ?? 1, offset: 0, params: i.params}));
-    const res = await api(`/api/connections/${c.id}/variables/bulk`, {method: "POST", body: items});
+    const vars = sel.map(i => ({name: i.name.replace(/[^\p{L}\p{N}_.\[\]-]/gu, "_"), enabled: true, measurement: "", tags: {}, scale: i.scale ?? 1, offset: 0, params: i.params}));
+    const res = await api(`/api/connections/${c.id}/variables/bulk`, {method: "POST", body: vars});
     card.classList.add("hidden");
     await loadAll(); flash($("#connDetail"), `${res.created} Variablen übernommen.` + (res.skipped.length ? ` Übersprungen: ${res.skipped.join(", ")}` : ""));
   };
