@@ -1,0 +1,141 @@
+# Datenbanken
+
+Reiter **Datenbanken → + Neue Datenbank**. Es können beliebig viele Datenbanken angelegt werden; pro Verbindung wird unter *Schreiben nach* gewählt, wohin geschrieben wird (nichts angehakt = alle aktiven). Jede Datenbank hat ihren eigenen Schreib-Thread und [Puffer](writing.md#puffer-bei-datenbank-ausfall) – fällt eine aus, laufen die anderen weiter.
+
+## InfluxDB 2.x
+
+* **Measurement** = Verbindungsname (oder eigenes, pro Verbindung oder Variable), **Tag** `connection=<Verbindungsname>` plus eigene Tags, **Feld** = Variablenname, Wert × Faktor + Offset.
+* Alle Zahlen werden als Float geschrieben, damit es keine Feldtyp-Konflikte gibt.
+* Token in InfluxDB unter *Load Data → API Tokens* anlegen (Schreibrecht auf den Bucket genügt; Leserecht für den Verlauf).
+* **InfluxDB 1.8:** Token als `benutzer:passwort`, Bucket als `datenbank/autogen`, Organisation leer.
+
+Beispiel-Abfrage (Flux):
+
+```
+from(bucket: "Datacollector")
+  |> range(start: -24h)
+  |> filter(fn: (r) => r._measurement == "Fronius" and r._field == "P_PV")
+```
+
+<!-- AUTO:target:influxdb -->
+**InfluxDB 2.x** – Measurement = Verbindungsname, Tags = connection + eigene Tags, Felder = Variablen. InfluxDB 1.8: Token als benutzer:passwort, Bucket als datenbank/autogen, Organisation leer.
+
+*Einstellungen der Datenbank*
+
+| Feld | Standard | Hinweis |
+|---|---|---|
+| URL (Pflichtfeld) |  | z. B. http://192.168.178.60:8086 |
+| Organisation |  |  |
+| Bucket (Pflichtfeld) |  |  |
+| API-Token |  | 🔒 wird nie angezeigt oder exportiert |
+<!-- /AUTO -->
+
+## MSSQL, MariaDB, PostgreSQL
+
+In der Datenbank-Einstellung werden zwei Dinge gewählt:
+
+* **Tabellen:** *Eine Tabelle für alle Werte* (Name im Feld *Tabelle*, Standard `messwerte`) oder *Eigene Tabelle je Measurement*. Dann bestimmt das Feld **Measurement / Tabelle** der Verbindung oder einzelner Variablen die Tabelle, z. B. Verbindung „Fronius“ mit Measurement `pv` → Tabelle `pv`. Optional mit Präfix (`dc_` → `dc_pv`). Namen werden vereinfacht: klein, Umlaute ausgeschrieben, Sonderzeichen `_` („PV Anlage“ → `pv_anlage`).
+* **Format:** *Zeilen* (eine Zeile pro Wert) oder *Spalten* (eine Zeile pro Zeitpunkt, jede Variable eine Spalte – in Excel/Grafana oft übersichtlicher).
+
+**Fehlende Tabellen werden automatisch angelegt**, im Spaltenformat auch fehlende Spalten. Bestehende Tabellen und Daten werden nie verändert oder gelöscht.
+
+### Zeilenformat
+
+| Spalte | Inhalt |
+|---|---|
+| `id` | laufende Nummer |
+| `zeit` | Zeitstempel in **UTC** (Millisekunden) |
+| `measurement` | wie bei InfluxDB |
+| `verbindung` | Name der Verbindung |
+| `feld` | Variablenname (bei Structs/JSON z. B. `Motor.Status`) |
+| `wert_num` | Zahlenwert (bool als 0/1) |
+| `wert_text` | Textwert, falls keine Zahl |
+| `tags` | weitere Tags als JSON |
+
+### Spaltenformat
+
+`id`, `zeit` (UTC), `verbindung`, `tags` und je Variable eine Spalte. Heißt eine Variable wie eine feste Spalte, bekommt sie ein `v_` davor. Der Spaltentyp richtet sich nach dem ersten Wert (Zahl oder Text).
+
+```sql
+-- letzter Wert je Feld (PostgreSQL, Zeilenformat)
+SELECT DISTINCT ON (verbindung, feld) verbindung, feld, zeit, wert_num
+FROM messwerte ORDER BY verbindung, feld, zeit DESC;
+
+-- Spaltenformat, Tabelle pv
+SELECT zeit, leistung, energie_heute FROM pv ORDER BY zeit DESC LIMIT 10;
+```
+
+**Rechte:** `CREATE TABLE`, im Spaltenformat `ALTER TABLE`, dazu `INSERT` und `SELECT` (für den Verlauf). Wer keine Schemarechte vergeben will, legt die Tabellen vorher selbst an.
+
+### Microsoft SQL Server
+
+* *Anmeldung:* SQL-Server-Login, Windows-Benutzer (`FIRMA\benutzer` + Passwort) oder **Windows (Konto des Programms/Dienstes)** – dann meldet sich der Collector mit dem Konto an, unter dem er läuft (Dienstkonto, gMSA oder bei LocalSystem das Computerkonto `FIRMA\SERVER$`).
+* Benannte Instanz über *Instanzname* (SQL Browser muss laufen) oder direkt mit Port.
+
+<!-- AUTO:target:mssql -->
+**Microsoft SQL Server** – Zeilenformat (eine Zeile pro Wert) oder Spaltenformat (eine Spalte pro Variable), in eine Tabelle oder eine Tabelle je Measurement. Fehlende Tabellen/Spalten werden automatisch angelegt.
+
+*Einstellungen der Datenbank*
+
+| Feld | Standard | Hinweis |
+|---|---|---|
+| Server (Pflichtfeld) |  |  |
+| Port | `1433` |  |
+| Datenbank (Pflichtfeld) |  |  |
+| Benutzer (bei SQL-Login) |  |  |
+| Passwort (bei SQL-Login) |  | 🔒 wird nie angezeigt oder exportiert |
+| Instanzname |  | Nur bei benannter Instanz ohne festen Port |
+| Anmeldung | `SQL-Server-Login` | Windows: nur wenn der Collector unter Windows läuft. 'Konto des Dienstes' = integrierte Anmeldung ohne Passwort. · Auswahl: `SQL-Server-Login`, `Windows (Konto des Programms/Dienstes)`, `Windows-Benutzer (DOMÄNE\Benutzer)` |
+| Tabellen | `Eine Tabelle für alle Werte` | „Je Measurement“: Tabellenname = Measurement der Verbindung bzw. Variable (z. B. Measurement „pv“ → Tabelle pv). So lassen sich Werte auf mehrere Tabellen verteilen. · Auswahl: `Eine Tabelle für alle Werte`, `Eigene Tabelle je Measurement` |
+| Tabelle | `messwerte` | Bei „Eine Tabelle“: deren Name. Wird automatisch angelegt, falls nicht vorhanden. |
+| Präfix für Tabellennamen |  | Nur bei „je Measurement“, z. B. dc_ → dc_pv, dc_wallbox |
+| Format | `Zeilen: eine Zeile pro Wert` | Spalten: je Zeitpunkt eine Zeile, jede Variable eine eigene Spalte (neue Variablen = neue Spalte, automatisch). · Auswahl: `Zeilen: eine Zeile pro Wert`, `Spalten: eine Spalte pro Variable` |
+<!-- /AUTO -->
+
+### MariaDB / MySQL
+
+<!-- AUTO:target:mariadb -->
+**MariaDB / MySQL** – Zeilenformat (eine Zeile pro Wert) oder Spaltenformat (eine Spalte pro Variable), in eine Tabelle oder eine Tabelle je Measurement. Fehlende Tabellen/Spalten werden automatisch angelegt.
+
+*Einstellungen der Datenbank*
+
+| Feld | Standard | Hinweis |
+|---|---|---|
+| Server (Pflichtfeld) |  |  |
+| Port | `3306` |  |
+| Datenbank (Pflichtfeld) |  |  |
+| Benutzer (Pflichtfeld) |  |  |
+| Passwort |  | 🔒 wird nie angezeigt oder exportiert |
+| Tabellen | `Eine Tabelle für alle Werte` | „Je Measurement“: Tabellenname = Measurement der Verbindung bzw. Variable (z. B. Measurement „pv“ → Tabelle pv). So lassen sich Werte auf mehrere Tabellen verteilen. · Auswahl: `Eine Tabelle für alle Werte`, `Eigene Tabelle je Measurement` |
+| Tabelle | `messwerte` | Bei „Eine Tabelle“: deren Name. Wird automatisch angelegt, falls nicht vorhanden. |
+| Präfix für Tabellennamen |  | Nur bei „je Measurement“, z. B. dc_ → dc_pv, dc_wallbox |
+| Format | `Zeilen: eine Zeile pro Wert` | Spalten: je Zeitpunkt eine Zeile, jede Variable eine eigene Spalte (neue Variablen = neue Spalte, automatisch). · Auswahl: `Zeilen: eine Zeile pro Wert`, `Spalten: eine Spalte pro Variable` |
+<!-- /AUTO -->
+
+### PostgreSQL
+
+* *SSL* `verify-full` (mit CA-Datei) prüft Zertifikat und Servernamen.
+
+<!-- AUTO:target:postgres -->
+**PostgreSQL** – Zeilenformat (eine Zeile pro Wert) oder Spaltenformat (eine Spalte pro Variable), in eine Tabelle oder eine Tabelle je Measurement. Fehlende Tabellen/Spalten werden automatisch angelegt.
+
+*Einstellungen der Datenbank*
+
+| Feld | Standard | Hinweis |
+|---|---|---|
+| Server (Pflichtfeld) |  |  |
+| Port | `5432` |  |
+| Datenbank (Pflichtfeld) |  |  |
+| Benutzer (Pflichtfeld) |  |  |
+| Passwort |  | 🔒 wird nie angezeigt oder exportiert |
+| SSL | `prefer` | verify-full = Zertifikat und Servername prüfen (empfohlen) · Auswahl: `disable`, `prefer`, `require`, `verify-ca`, `verify-full` |
+| CA-Zertifikat (Datei) |  | PEM-Datei im Datenordner, nur für verify-ca/verify-full mit eigener CA |
+| Tabellen | `Eine Tabelle für alle Werte` | „Je Measurement“: Tabellenname = Measurement der Verbindung bzw. Variable (z. B. Measurement „pv“ → Tabelle pv). So lassen sich Werte auf mehrere Tabellen verteilen. · Auswahl: `Eine Tabelle für alle Werte`, `Eigene Tabelle je Measurement` |
+| Tabelle | `messwerte` | Bei „Eine Tabelle“: deren Name. Wird automatisch angelegt, falls nicht vorhanden. |
+| Präfix für Tabellennamen |  | Nur bei „je Measurement“, z. B. dc_ → dc_pv, dc_wallbox |
+| Format | `Zeilen: eine Zeile pro Wert` | Spalten: je Zeitpunkt eine Zeile, jede Variable eine eigene Spalte (neue Variablen = neue Spalte, automatisch). · Auswahl: `Zeilen: eine Zeile pro Wert`, `Spalten: eine Spalte pro Variable` |
+<!-- /AUTO -->
+
+## Grafana
+
+Alle Datenbanken lassen sich direkt in Grafana als Datenquelle einbinden. Bei InfluxDB nach `_measurement` und `connection` filtern, bei SQL die Tabellen wie oben abfragen.

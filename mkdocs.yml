@@ -1,0 +1,102 @@
+site_name: Datencollector
+site_description: Plugin-based data collector with web UI – PLCs, energy, smart home → InfluxDB / SQL
+site_url: https://badfrog18.github.io/datacollector/
+repo_url: https://github.com/badfrog18/datacollector
+repo_name: badfrog18/datacollector
+edit_uri: edit/main/docs/
+docs_dir: docs
+copyright: Copyright &copy; badfrog18 – MIT License
+
+exclude_docs: |
+  README.md
+
+theme:
+  name: material
+  language: de
+  features:
+    - navigation.sections
+    - navigation.top
+    - navigation.footer
+    - search.highlight
+    - content.code.copy
+    - content.action.edit
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      toggle:
+        icon: material/weather-night
+        name: Dark
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      toggle:
+        icon: material/weather-sunny
+        name: Light
+
+markdown_extensions:
+  - admonition
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.superfences
+  - pymdownx.highlight
+
+plugins:
+  - search
+  - i18n:
+      docs_structure: folder
+      fallback_to_default: true
+      reconfigure_material: true
+      languages:
+        - locale: de
+          default: true
+          name: Deutsch
+          build: true
+        - locale: en
+          name: English
+          build: true
+          site_description: Plugin-based data collector with web UI – PLCs, energy, smart home → InfluxDB / SQL
+          nav_translations:
+            Start: Home
+            Einrichtung: Setup
+            Verbindungen: Connections
+            Daten: Data
+            Betrieb: Operation
+
+nav:
+  - Start: index.md
+  - Einrichtung:
+      - installation.md
+      - getting-started.md
+  - Verbindungen:
+      - connections/index.md
+      - connections/s7.md
+      - connections/modbus.md
+      - connections/mqtt.md
+      - connections/opcua.md
+      - connections/knx.md
+      - connections/snmp.md
+      - connections/energy.md
+      - connections/meter-readers.md
+      - connections/smarthome.md
+      - connections/http-json.md
+      - connections/sql-source.md
+      - connections/simulator.md
+  - Daten:
+      - databases.md
+      - writing.md
+      - history.md
+      - meters.md
+  - Betrieb:
+      - users.md
+      - notifications.md
+      - updates.md
+      - security.md
+      - languages.md
+      - faq.md
+      - development.md
+
+validation:
+  links:
+    anchors: warn

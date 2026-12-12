@@ -1,0 +1,24 @@
+# History and views
+
+![History](../img/history.png)
+
+## History
+
+Tab **History**: choose a database, tick up to 8 variables on the left, choose a time range (1 h … 5 years).
+
+* Values come directly from InfluxDB, MSSQL, MariaDB or PostgreSQL and are averaged to about 1 point per screen pixel – even a year loads quickly.
+* **Zoom:** drag an area with the mouse, double-click = back. Hovering shows a box with time and values.
+* **Gaps:** times without a value (e.g. with *only on change*) are bridged. With *Show gap from 15 min / 1 h / 6 h* the line is broken on longer pauses – so you can see outages.
+* *Each variable its own chart* (default) or all in one.
+* **CSV** exports the data shown; *Auto refresh* reloads every 15 s.
+* **Display "Consumption per …"** shows meter readings as bars, see [Meters](meters.md).
+
+## Preset views (for viewers)
+
+In tab **History** choose database and variables and click **Save as view …**: name, default time range, display (line or consumption per …), one or more charts. Share *with all viewers* or only selected ones. Use *– Load view –* to open, change or delete a view.
+
+Viewers log in with a browser and land on **`/ansicht`**: shared views on the left, charts on the right. They can only change the **time range** (buttons, *From/to*, zoom), switch on auto refresh and download CSV. They do not see variables, connections or settings; the server only gives them the data of shared views.
+
+Direct link to a view: `http://<server>:8090/ansicht#<no>`.
+
+![Viewer page](../img/viewer.png)

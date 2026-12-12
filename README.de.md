@@ -12,6 +12,8 @@ Liest Werte aus Geräten und schreibt sie in eine oder mehrere Datenbanken. Läu
 
 Alles wird über die Weboberfläche eingerichtet: Verbindung anlegen, Variablen wählen, starten.
 
+📖 **Wiki / Dokumentation:** [badfrog18.github.io/datacollector](https://badfrog18.github.io/datacollector/) (Deutsch und Englisch, auch unter [docs/de](docs/de/index.md)) – Installation, jeder Verbindungstyp mit Einstellungen und Fehlerbehebung, Datenbanken, Zähler, Benutzer, FAQ.
+
 ![Verlauf](docs/img/history.png)
 
 ## Inhalt
@@ -35,7 +37,9 @@ Alles wird über die Weboberfläche eingerichtet: Verbindung anlegen, Variablen 
 | `unraid/datacollector.xml` | Unraid-Vorlage (auch für Community Applications) |
 | `unraid/icon.png`, `unraid/icon.svg` | Programm-Icon |
 | `unraid/CA-EINREICHUNG.md` | Anleitung und Forum-Text für die Aufnahme in Community Applications |
-| `docs/img/` | Bildschirmfotos für die GitHub-Seite (Demo-Daten) |
+| `docs/de/`, `docs/en/`, `mkdocs.yml` | Wiki (MkDocs), wird bei jedem Push als GitHub Pages veröffentlicht |
+| `tools/gen_docs.py` | Erzeugt die Einstellungs-Tabellen im Wiki aus den Plugins |
+| `docs/img/` | Bildschirmfotos für GitHub-Seite und Wiki (Demo-Daten) |
 | `ca_profile.xml` | Repo-Profil für Unraid Community Applications |
 | `docker-compose.yml` | Beispiel für Docker Compose |
 | `build-on-unraid.sh` | Baut das Image direkt auf Unraid und installiert die Vorlage |

@@ -8,6 +8,9 @@
 [![ghcr.io](https://img.shields.io/badge/ghcr.io-badfrog18%2Fdatacollector-2496ED?logo=docker&logoColor=white)](https://github.com/badfrog18/datacollector/pkgs/container/datacollector)
 [![License: MIT](https://img.shields.io/github/license/badfrog18/datacollector)](LICENSE)
 ![Platforms](https://img.shields.io/badge/platform-Docker%20%7C%20Unraid%20%7C%20Windows%20%7C%20Raspberry%20Pi-informational)
+[![Docs](https://img.shields.io/badge/docs-wiki-blue)](https://badfrog18.github.io/datacollector/en/)
+
+📖 **Documentation / wiki:** [badfrog18.github.io/datacollector](https://badfrog18.github.io/datacollector/en/) (English and German, also in [docs/en](docs/en/index.md)) – installation, every connection type with settings and troubleshooting, databases, meters, users, FAQ.
 
 **Read values from PLCs, inverters, wallboxes, meters and smart-home systems and write them to InfluxDB or SQL – set up entirely in the browser.**
 

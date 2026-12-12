@@ -1,0 +1,115 @@
+# Modbus TCP and Modbus RTU
+
+## Modbus TCP
+
+* Connection: IP, port (502), unit ID, byte/word order for 32/64-bit values (mostly ABCD, e.g. SMA, Fronius; some devices CDAB).
+* **Addressing:** "0-based" = address as in the protocol. If the manual counts from 1 ("register 1" = first register), choose "1-based". Old notation 30001/40001 (3 = input, 4 = holding register): drop the leading digit and choose the *register type*, so 40001 → holding register, address 1, 1-based.
+  Exception: SunSpec devices (Fronius, SolarEdge) and SMA use real register numbers like 40071 or 30775 – enter them directly with "0-based" (the device templates do this automatically).
+* Variable: register type (holding FC3, input FC4, coil FC1, discrete input FC2), address, data type (INT16 … FLOAT64, BOOL, STRING). BOOL from a register: specify bit 0–15. Order and unit ID can be overridden per variable.
+* Neighbouring registers are read in one request (max. 120). If the device rejects a block, registers are read individually; the collector remembers this.
+* **Scale factor registers (SunSpec):** value = raw value × 10^SF. An **invalid raw value** (e.g. `0x8000`) is not written.
+
+## Modbus RTU (RS485)
+
+* **Serial:** USB-RS485 adapter, e.g. `/dev/ttyUSB0` (Linux/Pi/Docker) or `COM3` (Windows); baud rate, parity, stop bits as per device.
+* **RTU over TCP:** for gateways (Waveshare, USR …) that pass RTU frames unchanged over TCP. Gateways that translate to Modbus TCP are created as *Modbus TCP*.
+* Several devices on the same bus: one connection, set a **different unit ID** on the variables. Several connections on the same port share it.
+* **Docker/Unraid:** pass the adapter through as a *device*, ideally `/dev/serial/by-id/…`. **Raspberry Pi:** the service user is automatically in the `dialout` group.
+
+## Device templates
+
+Choose a **device template** in the connection; **Search variables** then lists the matching registers with data type and factor.
+
+| Template | Unit ID | Notes |
+|---|---|---|
+| SMA inverter | 3 | Enable Modbus on the device. At night SMA returns "invalid" – not written. |
+| Fronius (SunSpec Float) | 1 | On the inverter "Data export via Modbus: TCP" and **SunSpec Model Type: float**. |
+| Fronius Smart Meter | 200 | Meter attached to the Fronius, read via its IP. |
+| SolarEdge / SunSpec Int+SF | 1 | SunSpec with integer + scale factor. |
+| Eastron SDM630/SDM120/SDM72 | 1 | Electricity meter, usually RS485. |
+| KEBA P30 x-series / P40 | 255 | Wallbox, see [Energy](energy.md). |
+| Alfen Eve | 1 | Enable "Active Load Balancing → Modbus TCP". |
+| Phoenix Contact / Wallbe | 255 | EV-CC/EM-CP-PP-ETH, Modbus via DIP switch/web interface. |
+| Webasto Unite / Vestel EVC04 | 255 | Load Management → Modbus TCP. |
+| Webasto Next | 255 | Enable Modbus in the app/web interface. |
+| Mennekes AMTRON Compact 2.0s | 50 | Modbus TCP in the web interface. |
+
+## Settings
+
+<!-- AUTO:conn:modbus_tcp -->
+**Modbus TCP** – Inverters, meters, heat pumps etc. via Modbus TCP (port 502). Templates for SMA, Fronius, SolarEdge/SunSpec and Eastron meters.
+
+**Search variables** is supported.
+
+*Connection settings*
+
+| Field | Default | Notes |
+|---|---|---|
+| IP address (required) |  |  |
+| Port | `502` |  |
+| Unit-ID / Slave-ID | `1` | SMA: 3, Fronius/SolarEdge: 1 |
+| Device template | `none` | With a template, 'Search variables' lists the matching registers to add · Options: `none`, `SMA inverter (unit ID 3)`, `Fronius (SunSpec Float)`, `SolarEdge / SunSpec Int+SF`, `Fronius Smart Meter (via inverter, unit ID 200)`, `Eastron SDM630/SDM120/SDM72 meter`, `KEBA P30 x-Serie / P40 Wallbox (Unit-ID 255)`, `Alfen Eve Wallbox (Unit-ID 1)`, `Phoenix Contact / Wallbe Wallbox (Unit-ID 255)`, `Webasto Unite / Vestel EVC04 Wallbox (Unit-ID 255)`, `Webasto Next Wallbox (Unit-ID 255)`, `Mennekes AMTRON Compact 2.0s Wallbox (Unit-ID 50)` |
+| Byte/word order | `ABCD (Big Endian)` | For 32/64-bit values. Mostly ABCD, some devices CDAB. · Options: `ABCD (Big Endian)`, `CDAB (Word Swap)`, `BADC (Byte Swap)`, `DCBA (Little Endian)` |
+| Addressing | `0-based` | 1-based: address 1 in the manual = register 0 in the protocol · Options: `0-based`, `1-based` |
+| Timeout (s) | `3` |  |
+
+*Settings per variable*
+
+| Field | Default | Notes |
+|---|---|---|
+| Register type | `Holding Register (FC3)` | Options: `Holding Register (FC3)`, `Input Register (FC4)`, `Coil (FC1)`, `Discrete input (FC2)` |
+| Address (required) |  | Register number according to manual |
+| Data type | `UINT16` | Options: `INT16`, `UINT16`, `INT32`, `UINT32`, `FLOAT32`, `INT64`, `UINT64`, `FLOAT64`, `BOOL`, `STRING` |
+| Bit (BOOL from register only) |  | 0–15, empty = bit 0 |
+| Length (registers, STRING only) | `8` |  |
+| Different byte order | `as connection` | Options: `as connection`, `ABCD (Big Endian)`, `CDAB (Word Swap)`, `BADC (Byte Swap)`, `DCBA (Little Endian)` |
+| Different unit ID |  | Empty = as connection |
+| Scale register (SunSpec) |  | Address of an INT16 scale factor: value = raw value × 10^SF. Empty = none |
+| Invalid raw value |  | e.g. 0x8000 or 0xFFFFFFFF: this value is not written |
+<!-- /AUTO -->
+
+<!-- AUTO:conn:modbus_rtu -->
+**Modbus RTU (RS485)** – Meters, heat pumps, inverters etc. on the RS485 bus – via a USB RS485 adapter or a Modbus RTU over TCP gateway. Several devices on the bus: set unit ID per variable.
+
+**Search variables** is supported.
+
+*Connection settings*
+
+| Field | Default | Notes |
+|---|---|---|
+| Port / device | `Serial (RS485 adapter)` | Options: `Serial (RS485 adapter)`, `RTU over TCP (gateway)` |
+| Interface |  | Linux/Docker: /dev/ttyUSB0 (pass the device through to the container), Windows: COM3 |
+| Gateway IP (RTU over TCP only) |  |  |
+| Gateway-Port | `502` |  |
+| Baud rate | `9600` | Options: `1200`, `2400`, `4800`, `9600`, `19200`, `38400`, `57600`, `115200` |
+| Parity | `none (N)` | Options: `none (N)`, `even (E)`, `odd (O)` |
+| Stop bits | `1` | Options: `1`, `2` |
+| Unit-ID / Slave-ID | `1` |  |
+| Device template | `none` | With a template, 'Search variables' lists the matching registers to add · Options: `none`, `SMA inverter (unit ID 3)`, `Fronius (SunSpec Float)`, `SolarEdge / SunSpec Int+SF`, `Fronius Smart Meter (via inverter, unit ID 200)`, `Eastron SDM630/SDM120/SDM72 meter`, `KEBA P30 x-Serie / P40 Wallbox (Unit-ID 255)`, `Alfen Eve Wallbox (Unit-ID 1)`, `Phoenix Contact / Wallbe Wallbox (Unit-ID 255)`, `Webasto Unite / Vestel EVC04 Wallbox (Unit-ID 255)`, `Webasto Next Wallbox (Unit-ID 255)`, `Mennekes AMTRON Compact 2.0s Wallbox (Unit-ID 50)` |
+| Byte/word order | `ABCD (Big Endian)` | For 32/64-bit values. Mostly ABCD, some devices CDAB. · Options: `ABCD (Big Endian)`, `CDAB (Word Swap)`, `BADC (Byte Swap)`, `DCBA (Little Endian)` |
+| Addressing | `0-based` | 1-based: address 1 in the manual = register 0 in the protocol · Options: `0-based`, `1-based` |
+| Timeout (s) | `1` |  |
+
+*Settings per variable*
+
+| Field | Default | Notes |
+|---|---|---|
+| Register type | `Holding Register (FC3)` | Options: `Holding Register (FC3)`, `Input Register (FC4)`, `Coil (FC1)`, `Discrete input (FC2)` |
+| Address (required) |  | Register number according to manual |
+| Data type | `UINT16` | Options: `INT16`, `UINT16`, `INT32`, `UINT32`, `FLOAT32`, `INT64`, `UINT64`, `FLOAT64`, `BOOL`, `STRING` |
+| Bit (BOOL from register only) |  | 0–15, empty = bit 0 |
+| Length (registers, STRING only) | `8` |  |
+| Different byte order | `as connection` | Options: `as connection`, `ABCD (Big Endian)`, `CDAB (Word Swap)`, `BADC (Byte Swap)`, `DCBA (Little Endian)` |
+| Different unit ID |  | Empty = as connection |
+| Scale register (SunSpec) |  | Address of an INT16 scale factor: value = raw value × 10^SF. Empty = none |
+| Invalid raw value |  | e.g. 0x8000 or 0xFFFFFFFF: this value is not written |
+<!-- /AUTO -->
+
+## Troubleshooting
+
+| Message / behaviour | Cause and fix |
+|---|---|
+| Illegal data address | Address off by 1 → switch 0-/1-based addressing, check register type. |
+| Values absurdly large/small | Byte/word order (ABCD ↔ CDAB) or data type wrong. |
+| Timeout | Check IP/port/unit ID; is Modbus enabled on the device? Only one client allowed (e.g. evcc already reads)? |
+| RTU: no answer | Baud rate/parity/stop bits, A/B swapped, termination resistor. |

@@ -1,0 +1,29 @@
+# Datencollector – Wiki
+
+Datencollector reads values from PLCs, inverters, wallboxes, meters and smart-home systems and writes them to one or more databases (InfluxDB, Microsoft SQL Server, MariaDB/MySQL, PostgreSQL). Everything is set up in the browser: add a connection, tick the variables, start.
+
+![Connections with live values](../img/connections.png)
+
+## Quick start
+
+1. [Installation](installation.md) – Unraid, Docker, Windows or Raspberry Pi
+2. [Getting started](getting-started.md) – first admin, database, first connection
+3. [Connection types](connections/index.md) – settings, examples and troubleshooting per device
+
+## Topics
+
+| Topic | Contents |
+|---|---|
+| [Databases](databases.md) | InfluxDB and SQL, row and column layout, permissions |
+| [Writing and buffer](writing.md) | On change only, dead band, buffer during outages, bulk edits, CSV |
+| [History and views](history.md) | Charts, zoom, CSV, saved views for viewers |
+| [Meters](meters.md) | Electricity, water, gas, heat: consumption per day/month/year, meter replacement, overflow |
+| [Users and login](users.md) | Roles, Active Directory, emergency access |
+| [Notifications](notifications.md) | E-mail, Telegram, Pushover, ntfy … on failures |
+| [Updates](updates.md) | Update check, one-click update on Windows |
+| [Security](security.md) | HTTPS, permissions, passwords, hardening |
+| [Languages](languages.md) | Language switch, contributing a translation |
+| [FAQ and troubleshooting](faq.md) | Common questions and problems |
+| [Development](development.md) | Writing a connection type, maintaining the wiki |
+
+Which devices have been tested with real hardware is listed in the [device list](https://github.com/badfrog18/datacollector/blob/main/GERAETE.md) (German).

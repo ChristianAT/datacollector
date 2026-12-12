@@ -1,0 +1,143 @@
+# Databases
+
+Tab **Databases → + New database**. You can create as many databases as you like; per connection you choose under *Write to* where data goes (nothing ticked = all active ones). Each database has its own writer thread and [buffer](writing.md#buffer-when-a-database-is-down) – if one fails, the others keep running.
+
+## InfluxDB 2.x
+
+* **Measurement** = connection name (or your own, per connection or variable), **tag** `connection=<connection name>` plus your own tags, **field** = variable name, value × factor + offset.
+* All numbers are written as float so there are no field type conflicts.
+* Create the token in InfluxDB under *Load Data → API Tokens* (write access to the bucket is enough; read access for the history).
+* **InfluxDB 1.8:** token as `user:password`, bucket as `database/autogen`, organisation empty.
+
+Example query (Flux):
+
+```
+from(bucket: "Datacollector")
+  |> range(start: -24h)
+  |> filter(fn: (r) => r._measurement == "Fronius" and r._field == "P_PV")
+```
+
+<!-- AUTO:target:influxdb -->
+**InfluxDB 2.x** – Measurement = connection name, tags = connection + own tags, fields = variables. InfluxDB 1.8: token as user:password, bucket as database/autogen, organisation empty.
+
+*Database settings*
+
+| Field | Default | Notes |
+|---|---|---|
+| URL (required) |  | e.g. http://192.168.178.60:8086 |
+| Organisation |  |  |
+| Bucket (required) |  |  |
+| API-Token |  | 🔒 never shown or exported |
+<!-- /AUTO -->
+
+## MSSQL, MariaDB, PostgreSQL
+
+Two things are chosen in the database settings:
+
+* **Tables:** *One table for all values* (name in the *Table* field, default `messwerte`) or *Own table per measurement*. Then the **Measurement / table** field of the connection or of individual variables decides the table, e.g. connection "Fronius" with measurement `pv` → table `pv`. Optionally with a prefix (`dc_` → `dc_pv`). Names are simplified: lower case, umlauts spelled out, special characters become `_` ("PV Anlage" → `pv_anlage`).
+* **Format:** *Rows* (one row per value) or *Columns* (one row per timestamp, one column per variable – often easier in Excel/Grafana).
+
+**Missing tables are created automatically**, in column format missing columns too. Existing tables and data are never changed or deleted.
+
+### Row format
+
+| Column | Content |
+|---|---|
+| `id` | sequential number |
+| `zeit` | timestamp in **UTC** (milliseconds) |
+| `measurement` | as in InfluxDB |
+| `verbindung` | connection name |
+| `feld` | variable name (for structs/JSON e.g. `Motor.Status`) |
+| `wert_num` | numeric value (bool as 0/1) |
+| `wert_text` | text value if not a number |
+| `tags` | further tags as JSON |
+
+The column names are German and identical in every language, so queries keep working when the interface language changes.
+
+### Column format
+
+`id`, `zeit` (UTC), `verbindung`, `tags` and one column per variable. If a variable has the same name as a fixed column, it gets a `v_` prefix. The column type follows the first value (number or text).
+
+```sql
+-- latest value per field (PostgreSQL, row format)
+SELECT DISTINCT ON (verbindung, feld) verbindung, feld, zeit, wert_num
+FROM messwerte ORDER BY verbindung, feld, zeit DESC;
+
+-- column format, table pv
+SELECT zeit, leistung, energie_heute FROM pv ORDER BY zeit DESC LIMIT 10;
+```
+
+**Permissions:** `CREATE TABLE`, in column format `ALTER TABLE`, plus `INSERT` and `SELECT` (for the history). If you do not want to grant schema rights, create the tables yourself beforehand.
+
+### Microsoft SQL Server
+
+* *Authentication:* SQL Server login, Windows user (`COMPANY\user` + password) or **Windows (account of the program/service)** – then the collector logs in with the account it runs under (service account, gMSA or, with LocalSystem, the computer account `COMPANY\SERVER$`).
+* Named instance via *instance name* (SQL Browser must be running) or directly with a port.
+
+<!-- AUTO:target:mssql -->
+**Microsoft SQL Server** – Row format (one row per value) or column format (one column per variable), in one table or one table per measurement. Missing tables/columns are created automatically.
+
+*Database settings*
+
+| Field | Default | Notes |
+|---|---|---|
+| Server (required) |  |  |
+| Port | `1433` |  |
+| Database (required) |  |  |
+| User (for SQL login) |  |  |
+| Password (for SQL login) |  | 🔒 never shown or exported |
+| Instance name |  | Only for a named instance without fixed port |
+| Login | `SQL Server login` | Windows: only if the collector runs on Windows. 'Account of the service' = integrated login without password. · Options: `SQL Server login`, `Windows (account of the program/service)`, `Windows user (DOMAIN\user)` |
+| Tables | `One table for all values` | “Own table per measurement”: table name = measurement of the connection or variable (e.g. measurement “pv” → table pv). This way values can be spread over several tables. · Options: `One table for all values`, `Own table per measurement` |
+| Table | `messwerte` | With “One table for all values”: its name. Created automatically if it does not exist. |
+| Prefix for table names |  | Only with “Own table per measurement”, e.g. dc_ → dc_pv, dc_wallbox |
+| Format | `Rows: one row per value` | Columns: one row per point in time, each variable its own column (new variables = new column, automatically). · Options: `Rows: one row per value`, `Columns: one column per variable` |
+<!-- /AUTO -->
+
+### MariaDB / MySQL
+
+<!-- AUTO:target:mariadb -->
+**MariaDB / MySQL** – Row format (one row per value) or column format (one column per variable), in one table or one table per measurement. Missing tables/columns are created automatically.
+
+*Database settings*
+
+| Field | Default | Notes |
+|---|---|---|
+| Server (required) |  |  |
+| Port | `3306` |  |
+| Database (required) |  |  |
+| Users (required) |  |  |
+| Password |  | 🔒 never shown or exported |
+| Tables | `One table for all values` | “Own table per measurement”: table name = measurement of the connection or variable (e.g. measurement “pv” → table pv). This way values can be spread over several tables. · Options: `One table for all values`, `Own table per measurement` |
+| Table | `messwerte` | With “One table for all values”: its name. Created automatically if it does not exist. |
+| Prefix for table names |  | Only with “Own table per measurement”, e.g. dc_ → dc_pv, dc_wallbox |
+| Format | `Rows: one row per value` | Columns: one row per point in time, each variable its own column (new variables = new column, automatically). · Options: `Rows: one row per value`, `Columns: one column per variable` |
+<!-- /AUTO -->
+
+### PostgreSQL
+
+* *SSL* `verify-full` (with CA file) verifies certificate and server name.
+
+<!-- AUTO:target:postgres -->
+**PostgreSQL** – Row format (one row per value) or column format (one column per variable), in one table or one table per measurement. Missing tables/columns are created automatically.
+
+*Database settings*
+
+| Field | Default | Notes |
+|---|---|---|
+| Server (required) |  |  |
+| Port | `5432` |  |
+| Database (required) |  |  |
+| Users (required) |  |  |
+| Password |  | 🔒 never shown or exported |
+| SSL | `prefer` | verify-full = verify certificate and server name (recommended) · Options: `disable`, `prefer`, `require`, `verify-ca`, `verify-full` |
+| CA certificate (file) |  | PEM file in the data folder, only for verify-ca/verify-full with own CA |
+| Tables | `One table for all values` | “Own table per measurement”: table name = measurement of the connection or variable (e.g. measurement “pv” → table pv). This way values can be spread over several tables. · Options: `One table for all values`, `Own table per measurement` |
+| Table | `messwerte` | With “One table for all values”: its name. Created automatically if it does not exist. |
+| Prefix for table names |  | Only with “Own table per measurement”, e.g. dc_ → dc_pv, dc_wallbox |
+| Format | `Rows: one row per value` | Columns: one row per point in time, each variable its own column (new variables = new column, automatically). · Options: `Rows: one row per value`, `Columns: one column per variable` |
+<!-- /AUTO -->
+
+## Grafana
+
+All databases can be added to Grafana directly as a data source. For InfluxDB filter by `_measurement` and `connection`; for SQL query the tables as above.
