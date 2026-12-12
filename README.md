@@ -2,7 +2,7 @@
 
 Docker-Container für Unraid: liest Werte aus Geräten und schreibt sie in eine oder mehrere Datenbanken.
 
-* **Quellen (Verbindungen):** Siemens S7 (S7CommPlus), Siemens S7 (PUT/GET), Modbus TCP, MQTT, SQL-Abfragen (MSSQL/MariaDB/PostgreSQL), Simulator
+* **Quellen (Verbindungen):** Siemens S7 (S7CommPlus), Siemens S7 (PUT/GET), Modbus TCP, MQTT, OPC UA, SQL-Abfragen (MSSQL/MariaDB/PostgreSQL), Simulator
 * **Ziele (Datenbanken):** InfluxDB 2.x, Microsoft SQL Server, MariaDB/MySQL, PostgreSQL – pro Verbindung auswählbar
 Alles wird über die Weboberfläche eingerichtet: Verbindung anlegen, Variablen wählen, starten.
 
@@ -98,6 +98,14 @@ Fällt eine Datenbank aus, puffert der Collector für genau diese Datenbank und 
 
 Hinweis: Alle Zahlen werden als Float nach InfluxDB geschrieben, damit es keine Feldtyp-Konflikte gibt (InfluxDB lehnt z. B. `21` nach `21.4` im selben Feld ab).
 
+## OPC UA
+
+* Endpoint-URL, z. B. `opc.tcp://192.168.178.20:4840`. Variablen per NodeId, z. B. `ns=3;s="DB_Daten"."Leistung"` (Siemens) oder `ns=2;i=1001`.
+* **Variablen suchen** durchsucht den Adressraum ab dem Objects-Ordner (oder ab „Suchen ab NodeId“, max. 3000 Variablen).
+* Security: `None` oder `Basic256Sha256` / `Aes128_Sha256_RsaOaep` / `Aes256_Sha256_RsaPss` mit *Sign* bzw. *SignAndEncrypt*; Benutzer/Passwort oder anonym.
+* Bei Security ≠ None erzeugt der Collector ein eigenes Client-Zertifikat (`/data/opcua/client_cert.der`, unter Windows im Datenordner). Viele Server (z. B. S7-1500, KEPServer) lehnen es beim ersten Mal ab – dann im Server unter „abgelehnte Zertifikate“ als vertrauenswürdig markieren.
+* Alle Werte einer Verbindung werden in einer Anfrage gelesen; einzelne fehlerhafte Knoten (z. B. `BadNodeIdUnknown`) blockieren die anderen nicht.
+
 ## SQL als Quelle
 
 Zusätzlich können MSSQL/MariaDB/PostgreSQL auch als **Verbindung** (Quelle) angelegt werden: jede Variable ist eine `SELECT`-Abfrage, die erste Zeile wird gelesen (mehrere Spalten = mehrere Felder). Schreibende Befehle werden abgelehnt, die Transaktion wird immer zurückgerollt.
@@ -136,6 +144,7 @@ Image neu bauen, fertig – Formulare in der WebUI entstehen automatisch aus `co
 
 * [s7commplus](https://pypi.org/project/s7commplus/) 0.9.0 (S7CommPlus V1/V2-TLS/V3, symbolischer Zugriff). Getestet vom Autor an S7-1200 (FW 4.x) und S7-1500; die **S7-1200 G2 ist dort nicht ausdrücklich validiert**.
 * [python-snap7](https://pypi.org/project/python-snap7/) 3.8 (S7comm PUT/GET)
+* [asyncua](https://pypi.org/project/asyncua/) 2.2 (OPC UA)
 * [pymodbus](https://pypi.org/project/pymodbus/) 3.16 (Modbus TCP)
 * [paho-mqtt](https://pypi.org/project/paho-mqtt/) 2.1 (MQTT)
 * [pymssql](https://pypi.org/project/pymssql/), [PyMySQL](https://pypi.org/project/PyMySQL/), [psycopg 3](https://pypi.org/project/psycopg/) (SQL)

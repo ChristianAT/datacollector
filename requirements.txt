@@ -8,3 +8,4 @@ paho-mqtt==2.1.*
 pymssql==2.4.*
 PyMySQL==1.2.*
 psycopg[binary]==3.3.*
+asyncua==2.2.*
