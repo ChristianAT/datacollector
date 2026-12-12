@@ -6,10 +6,8 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from influxdb_client import Point, WritePrecision
-
 from . import store
-from .influx import writer
+from .targets import targets
 from .plugins import REGISTRY
 
 log = logging.getLogger(__name__)
@@ -122,7 +120,7 @@ class Worker:
         results = self.plugin.read(flat_vars)
         ts = time.time_ns() // 1_000_000
         now = time.time()
-        points = []
+        records = []
         errors = 0
         conn_meas = self.conn.get("measurement") or self.conn["name"]
         conn_tags = {"connection": self.conn["name"], **(self.conn.get("tags") or {})}
@@ -137,15 +135,15 @@ class Worker:
             val = _apply_scale(val, v)
             self.values[v["id"]] = {"value": val if isinstance(val, (int, float, bool, str)) else str(val),
                                     "error": None, "ts": now}
-            p = Point(v.get("measurement") or conn_meas)
-            for k, tv in {**conn_tags, **(v.get("tags") or {})}.items():
-                p.tag(k, str(tv))
-            for fname, fval in flatten(v["name"], val):
-                p.field(fname, _to_field_value(_apply_scale(fval, v)))
-            p.time(ts, WritePrecision.MS)
-            points.append(p)
-        if points:
-            writer.add(points)
+            records.append({
+                "measurement": v.get("measurement") or conn_meas,
+                "tags": {k: str(tv) for k, tv in {**conn_tags, **(v.get("tags") or {})}.items()},
+                "fields": {fname: _to_field_value(_apply_scale(fval, v)) for fname, fval in flatten(v["name"], val)
+                           if fval is not None},
+                "ts_ms": ts,
+            })
+        if records:
+            targets.dispatch(self.conn.get("targets") or [], records)
         self.state["cycles"] += 1
         self.state["last_read"] = now
         if errors and errors == len(results):

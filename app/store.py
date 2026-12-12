@@ -21,6 +21,13 @@ CREATE TABLE IF NOT EXISTS connections (
     tags TEXT NOT NULL DEFAULT '{}',
     params TEXT NOT NULL DEFAULT '{}'
 );
+CREATE TABLE IF NOT EXISTS targets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    type TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    params TEXT NOT NULL DEFAULT '{}'
+);
 CREATE TABLE IF NOT EXISTS variables (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     connection_id INTEGER NOT NULL REFERENCES connections(id) ON DELETE CASCADE,
@@ -53,11 +60,29 @@ def db():
         if _db is None:
             _db = _conn()
             _db.executescript(SCHEMA)
+            cols = [r["name"] for r in _db.execute("PRAGMA table_info(connections)")]
+            if "targets" not in cols:
+                _db.execute("ALTER TABLE connections ADD COLUMN targets TEXT NOT NULL DEFAULT '[]'")
             _db.commit()
+            _migrate_influx(_db)
         return _db
 
 
-def _row(r, json_cols=("params", "tags")):
+def _migrate_influx(c):
+    """Alte InfluxDB-Einstellung (v0.1/v0.2) in ein Schreibziel umwandeln."""
+    r = c.execute("SELECT value FROM settings WHERE key='influx'").fetchone()
+    if not r:
+        return
+    cfg = json.loads(r["value"])
+    if cfg.get("url") and not c.execute("SELECT 1 FROM targets WHERE type='influxdb'").fetchone():
+        params = {k: cfg.get(k, "") for k in ("url", "org", "bucket", "token")}
+        c.execute("INSERT INTO targets(name,type,enabled,params) VALUES(?,?,1,?)",
+                  ("InfluxDB", "influxdb", json.dumps(params)))
+    c.execute("DELETE FROM settings WHERE key='influx'")
+    c.commit()
+
+
+def _row(r, json_cols=("params", "tags", "targets")):
     d = dict(r)
     for k in json_cols:
         if k in d:
@@ -82,7 +107,8 @@ def set_setting(key, value):
 
 
 # ---------- connections ----------
-CONN_COLS = ("name", "type", "enabled", "interval_s", "measurement", "tags", "params")
+CONN_COLS = ("name", "type", "enabled", "interval_s", "measurement", "tags", "params", "targets")
+TARGET_COLS = ("name", "type", "enabled", "params")
 VAR_COLS = ("name", "enabled", "measurement", "tags", "scale", "offset", "params")
 
 
@@ -91,7 +117,9 @@ def _prep(data, cols):
     for k in cols:
         if k in data:
             v = data[k]
-            if k in ("params", "tags"):
+            if k == "targets":
+                v = json.dumps([int(x) for x in (v or [])])
+            elif k in ("params", "tags"):
                 v = json.dumps(v or {})
             elif k == "enabled":
                 v = 1 if v else 0
@@ -131,6 +159,40 @@ def update_connection(cid, data):
 def delete_connection(cid):
     with _lock:
         db().execute("DELETE FROM connections WHERE id=?", (cid,))
+        db().commit()
+
+
+# ---------- targets ----------
+def list_targets():
+    with _lock:
+        rows = db().execute("SELECT * FROM targets ORDER BY name").fetchall()
+    return [_row(r) for r in rows]
+
+
+def get_target(tid):
+    with _lock:
+        r = db().execute("SELECT * FROM targets WHERE id=?", (tid,)).fetchone()
+    return _row(r) if r else None
+
+
+def create_target(data):
+    d = _prep(data, TARGET_COLS)
+    with _lock:
+        cur = db().execute(f"INSERT INTO targets({','.join(d)}) VALUES({','.join('?' * len(d))})", tuple(d.values()))
+        db().commit()
+        return cur.lastrowid
+
+
+def update_target(tid, data):
+    d = _prep(data, TARGET_COLS)
+    with _lock:
+        db().execute(f"UPDATE targets SET {','.join(k + '=?' for k in d)} WHERE id=?", (*d.values(), tid))
+        db().commit()
+
+
+def delete_target(tid):
+    with _lock:
+        db().execute("DELETE FROM targets WHERE id=?", (tid,))
         db().commit()
 
 
@@ -177,9 +239,12 @@ def export_all():
     conns = list_connections()
     for c in conns:
         c["variables"] = list_variables(c["id"])
-    influx = dict(get_setting("influx", {}) or {})
-    influx.pop("token", None)
-    return {"version": 1, "influx": influx, "connections": conns}
+    tg = []
+    for t in list_targets():
+        t = dict(t)
+        t["params"] = {k: v for k, v in t["params"].items() if k not in ("token", "password")}
+        tg.append(t)
+    return {"version": 2, "targets": tg, "connections": conns}
 
 
 def import_all(data, replace=False):
@@ -187,7 +252,13 @@ def import_all(data, replace=False):
         if replace:
             db().execute("DELETE FROM connections")
             db().commit()
+        id_map = {}
+        for t in data.get("targets", []):
+            old = t.pop("id", None)
+            ex = db().execute("SELECT id FROM targets WHERE name=?", (t["name"],)).fetchone()
+            id_map[old] = ex["id"] if ex else create_target(t)
         for c in data.get("connections", []):
+            c["targets"] = [id_map.get(x, x) for x in c.get("targets", [])]
             variables = c.pop("variables", [])
             c.pop("id", None)
             existing = db().execute("SELECT id FROM connections WHERE name=?", (c["name"],)).fetchone()

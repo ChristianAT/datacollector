@@ -16,31 +16,30 @@ from pydantic import BaseModel, Field as PField
 
 from . import store
 from .collector import browse_connection, manager, test_connection
-from .influx import writer
 from .plugins import REGISTRY, load_plugins
+from .targets import TARGET_TYPES, targets
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("datacollector")
 STATIC = os.path.join(os.path.dirname(__file__), "static")
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 
 
 @asynccontextmanager
 async def lifespan(app):
     load_plugins()
     store.db()
-    # InfluxDB-Grundeinstellungen aus Umgebungsvariablen übernehmen, solange in der UI nichts gesetzt ist
-    if not store.get_setting("influx"):
-        env = {k: os.environ.get(f"INFLUX_{k.upper()}", "") for k in ("url", "token", "org", "bucket")}
-        if env["url"]:
-            store.set_setting("influx", env)
-    writer.start()
+    # InfluxDB aus Umgebungsvariablen anlegen, solange noch kein Ziel existiert
+    if not store.list_targets() and os.environ.get("INFLUX_URL"):
+        store.create_target({"name": "InfluxDB", "type": "influxdb", "enabled": True,
+                             "params": {k: os.environ.get(f"INFLUX_{k.upper()}", "") for k in ("url", "token", "org", "bucket")}})
+    targets.reload()
     manager.start_all()
     log.info("Datencollector %s gestartet", VERSION)
     yield
     manager.stop_all()
-    writer.stop()
+    targets.stop_all()
 
 
 app = FastAPI(title="Datencollector", version=VERSION, lifespan=lifespan)
@@ -74,6 +73,14 @@ class ConnectionIn(BaseModel):
     measurement: str = ""
     tags: dict[str, str] = {}
     params: dict[str, Any] = {}
+    targets: list[int] = []
+
+
+class TargetIn(BaseModel):
+    name: str
+    type: str
+    enabled: bool = True
+    params: dict[str, Any] = {}
 
 
 class VariableIn(BaseModel):
@@ -84,14 +91,6 @@ class VariableIn(BaseModel):
     scale: float = 1
     offset: float = 0
     params: dict[str, Any] = {}
-
-
-class InfluxIn(BaseModel):
-    url: str
-    token: str = ""
-    org: str = ""
-    bucket: str
-    flush_interval_s: float = 2
 
 
 SECRET = "********"
@@ -107,6 +106,15 @@ def _mask(conn):
                 p[f.key] = SECRET
         conn["params"] = p
     return conn
+
+
+def _mask_target(t):
+    t = dict(t)
+    cls = TARGET_TYPES.get(t["type"])
+    if cls:
+        t["params"] = {k: (SECRET if v and any(f.key == k and f.type == "password" for f in cls.fields) else v)
+                       for k, v in t["params"].items()}
+    return t
 
 
 def _merge_secrets(new_params, old_params):
@@ -267,37 +275,85 @@ def delete_var(vid: int):
 
 @app.get("/api/status")
 def status():
-    return {"version": VERSION, "influx": writer.snapshot(), "connections": manager.status()}
+    return {"version": VERSION, "targets": targets.status(), "connections": manager.status()}
 
 
-@app.get("/api/settings/influx")
-def get_influx():
-    cfg = dict(store.get_setting("influx", {}) or {})
-    if cfg.get("token"):
-        cfg["token"] = SECRET
-    return cfg
+# ---------- Schreibziele ----------
+@app.get("/api/target-types")
+def target_types():
+    return [c.describe() for c in TARGET_TYPES.values()]
 
 
-def _influx_cfg(cfg: InfluxIn):
-    d = {k: (v.strip() if isinstance(v, str) else v) for k, v in cfg.model_dump().items()}
-    d["url"] = d["url"].rstrip("/")
-    if d["token"] in (SECRET, ""):
-        d["token"] = (store.get_setting("influx", {}) or {}).get("token", "")
-    return d
+@app.get("/api/targets")
+def list_targets():
+    return [_mask_target(t) for t in store.list_targets()]
 
 
-@app.put("/api/settings/influx")
-def put_influx(cfg: InfluxIn):
-    store.set_setting("influx", _influx_cfg(cfg))
+def _check_target(t: TargetIn):
+    if t.type not in TARGET_TYPES:
+        raise HTTPException(400, f"Unbekannter Zieltyp {t.type}")
+    for f in TARGET_TYPES[t.type].fields:
+        if f.required and not str(t.params.get(f.key, "")).strip():
+            raise HTTPException(400, f"Feld '{f.label}' fehlt")
+
+
+def _clean(params):
+    return {k: (v.strip() if isinstance(v, str) and k not in ("password",) else v) for k, v in params.items()}
+
+
+@app.post("/api/targets")
+def create_target(t: TargetIn):
+    _check_target(t)
+    data = t.model_dump()
+    data["params"] = _clean(data["params"])
+    try:
+        tid = store.create_target(data)
+    except Exception as e:
+        raise HTTPException(400, str(e))
+    targets.reload()
+    return {"id": tid}
+
+
+@app.put("/api/targets/{tid}")
+def update_target(tid: int, t: TargetIn):
+    old = store.get_target(tid)
+    if not old:
+        raise HTTPException(404)
+    _check_target(t)
+    data = t.model_dump()
+    data["params"] = _merge_secrets(_clean(data["params"]), old["params"])
+    try:
+        store.update_target(tid, data)
+    except Exception as e:
+        raise HTTPException(400, str(e))
+    targets.reload()
     return {"ok": True}
 
 
-@app.post("/api/settings/influx/test")
-async def test_influx(cfg: InfluxIn):
+@app.delete("/api/targets/{tid}")
+def delete_target(tid: int):
+    store.delete_target(tid)
+    targets.reload()
+    return {"ok": True}
+
+
+@app.post("/api/targets/test")
+async def test_target(t: TargetIn, id: int | None = None):
+    """Testet die übergebenen (evtl. ungespeicherten) Werte; maskierte Passwörter kommen aus dem gespeicherten Ziel."""
+    if t.type not in TARGET_TYPES:
+        return {"ok": False, "error": "Unbekannter Zieltyp"}
+    params = _clean(t.params)
+    if id:
+        old = store.get_target(id)
+        if old:
+            params = _merge_secrets(params, old["params"])
+    tgt = TARGET_TYPES[t.type](params)
     try:
-        return {"ok": True, **(await run_in_threadpool(writer.test, _influx_cfg(cfg)))}
+        return {"ok": True, **(await run_in_threadpool(tgt.test))}
     except Exception as e:
-        return {"ok": False, "error": str(e).splitlines()[0][:600]}
+        return {"ok": False, "error": f"{type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}"[:600]}
+    finally:
+        tgt.close()
 
 
 @app.get("/api/export")
@@ -309,6 +365,7 @@ def export():
 def import_cfg(data: dict, replace: bool = False):
     manager.stop_all()
     store.import_all(data, replace=replace)
+    targets.reload()
     manager.start_all()
     return {"ok": True}
 

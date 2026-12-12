@@ -11,13 +11,13 @@ async function api(path, opts = {}) {
   return data;
 }
 
-let PLUGINS = {}, CONNS = [], STATUS = {}, SEL = null;
+let PLUGINS = {}, CONNS = [], STATUS = {}, SEL = null, TTYPES = {}, TARGETS = [], TSTATUS = {}, TSEL = null;
 
 // ---------- Tabs ----------
 $$(".tab").forEach(b => b.onclick = () => {
   $$(".tab").forEach(x => x.classList.toggle("active", x === b));
   $$(".view").forEach(v => v.classList.toggle("hidden", v.id !== "view-" + b.dataset.view));
-  if (b.dataset.view === "influx") loadInflux();
+  if (b.dataset.view === "targets") loadTargets();
 });
 
 // ---------- Formularfelder aus Plugin-Schema ----------
@@ -28,11 +28,13 @@ function fieldHtml(f, value) {
   let input;
   if (f.type === "select") {
     input = `<select name="${f.key}">${f.options.map(o => `<option${o == v ? " selected" : ""}>${esc(o)}</option>`).join("")}</select>`;
+  } else if (f.type === "textarea") {
+    input = `<textarea name="${f.key}" rows="4"${req} spellcheck="false">${esc(v)}</textarea>`;
   } else if (f.type === "bool") {
     input = `<input type="checkbox" name="${f.key}"${v ? " checked" : ""}>`;
   } else {
     const t = f.type === "number" ? "number\" step=\"any" : f.type === "password" ? "password" : "text";
-    input = `<input type="${t}" name="${f.key}" value="${esc(v)}"${req} autocomplete="off">`;
+    input = `<input type="${t}" name="${f.key}" value="${esc(v)}"${req} autocomplete="${f.type === "password" ? "new-password" : "off"}" data-lpignore="true">`;
   }
   return `<label>${esc(f.label)}${f.required ? " *" : ""}${input}${help}</label>`;
 }
@@ -56,13 +58,20 @@ function commonConnFields(c) {
   return `
   <label>Name *<input name="_name" value="${esc(c.name)}" required></label>
   <label>Abfrageintervall (s)<input name="_interval" type="number" step="0.1" min="0.1" value="${c.interval_s ?? 5}"></label>
-  <label>Measurement<input name="_measurement" value="${esc(c.measurement)}" placeholder="Standard: Verbindungsname"><span class="help">Name der Messreihe in InfluxDB</span></label>
-  <label>Tags<input name="_tags" value="${esc(tagsToStr(c.tags))}" placeholder="standort=keller, anlage=pv"></label>`;
+  <label>Measurement<input name="_measurement" value="${esc(c.measurement)}" placeholder="Standard: Verbindungsname"><span class="help">InfluxDB-Measurement bzw. Spalte „measurement“ in SQL</span></label>
+  <label>Tags<input name="_tags" value="${esc(tagsToStr(c.tags))}" placeholder="standort=keller, anlage=pv"></label>
+  <div class="full"><span class="lbl">Schreiben nach</span><div class="row">${TARGETS.map(t =>
+    `<label class="inline"><input type="checkbox" name="_target" value="${t.id}"${(c.targets || []).includes(t.id) ? " checked" : ""}> ${esc(t.name)}${t.enabled ? "" : " (inaktiv)"}</label>`).join("")
+    || `<span class="muted">Noch keine Datenbank angelegt (Reiter „Datenbanken“).</span>`}</div>
+    <span class="help">Nichts angehakt = in alle aktiven Datenbanken schreiben.</span></div>`;
 }
+const readTargets = form => $$("input[name=_target]:checked", form).map(i => +i.value);
 
 // ---------- Verbindungen ----------
 async function loadAll() {
-  const [plugins, conns] = await Promise.all([api("/api/plugins"), api("/api/connections")]);
+  const [plugins, conns, ttypes, tgs] = await Promise.all([api("/api/plugins"), api("/api/connections"), api("/api/target-types"), api("/api/targets")]);
+  TTYPES = Object.fromEntries(ttypes.map(t => [t.type_id, t]));
+  TARGETS = tgs;
   PLUGINS = Object.fromEntries(plugins.map(p => [p.type_id, p]));
   CONNS = conns;
   renderList();
@@ -97,7 +106,7 @@ $("#newConn").onclick = () => {
       const res = await api("/api/connections", {method: "POST", body: {
         name: form.elements._name.value, type: p.type_id, enabled: false,
         interval_s: Number(form.elements._interval.value || 5), measurement: form.elements._measurement.value,
-        tags: strToTags(form.elements._tags.value), params: readFields(form, p.connection_fields)}});
+        tags: strToTags(form.elements._tags.value), params: readFields(form, p.connection_fields), targets: readTargets(form)}});
       SEL = res.id;
       await loadAll();
     },
@@ -128,7 +137,7 @@ function renderDetail() {
       await api(`/api/connections/${c.id}`, {method: "PUT", body: {
         name: form.elements._name.value, type: c.type, enabled: c.enabled,
         interval_s: Number(form.elements._interval.value || 5), measurement: form.elements._measurement.value,
-        tags: strToTags(form.elements._tags.value), params: readFields(form, p.connection_fields)}});
+        tags: strToTags(form.elements._tags.value), params: readFields(form, p.connection_fields), targets: readTargets(form)}});
       await loadAll(); flash(box, "Gespeichert.");
     } catch (err) { flash(box, "Fehler: " + err.message); }
   };
@@ -250,11 +259,15 @@ async function refreshStatus() {
   try {
     const s = await api("/api/status");
     STATUS = s.connections;
-    const i = s.influx;
-    const b = $("#influxBadge");
-    b.className = "badge " + (i.ok === true ? "ok" : i.ok === false ? "err" : "");
-    b.textContent = `InfluxDB: ${i.ok === true ? "OK" : i.ok === false ? "Fehler" : "nicht konfiguriert"} · ${i.written} geschrieben · Puffer ${i.buffered}`;
-    b.title = i.last_error || "";
+    TSTATUS = s.targets;
+    const ts = Object.values(TSTATUS).filter(t => t.enabled);
+    const bad = ts.filter(t => t.ok === false);
+    const b = $("#targetBadge");
+    b.className = "badge " + (!ts.length ? "warn" : bad.length ? "err" : ts.every(t => t.ok) ? "ok" : "");
+    b.textContent = !ts.length ? "Keine Datenbank angelegt" :
+      `Datenbanken: ${bad.length ? bad.map(t => t.name).join(", ") + " Fehler" : "OK"} · ${ts.reduce((a, t) => a + t.written, 0)} geschrieben · Puffer ${ts.reduce((a, t) => a + t.buffered, 0)}`;
+    b.title = bad.map(t => `${t.name}: ${t.last_error}`).join("\n");
+    if (!$("#view-targets").classList.contains("hidden")) renderTargetList();
     renderList();
     updateDetailStatus();
   } catch (e) { /* ignore */ }
@@ -276,22 +289,87 @@ function updateDetailStatus() {
   });
 }
 
-// ---------- InfluxDB ----------
-async function loadInflux() {
-  const cfg = await api("/api/settings/influx");
-  const f = $("#influxForm");
-  for (const k of ["url", "org", "bucket", "token", "flush_interval_s"]) if (cfg[k] !== undefined) f.elements[k].value = cfg[k];
+// ---------- Datenbanken (Schreibziele) ----------
+async function loadTargets() {
+  TARGETS = await api("/api/targets");
+  renderTargetList();
+  renderTarget();
 }
-const influxBody = () => { const f = $("#influxForm"); return {url: f.elements.url.value.trim(), org: f.elements.org.value.trim(), bucket: f.elements.bucket.value.trim(), token: f.elements.token.value, flush_interval_s: Number(f.elements.flush_interval_s.value || 2)}; };
-$("#influxForm").onsubmit = async e => {
-  e.preventDefault();
-  try { await api("/api/settings/influx", {method: "PUT", body: influxBody()}); $("#influxResult").textContent = "Gespeichert."; }
-  catch (err) { $("#influxResult").textContent = "Fehler: " + err.message; }
-};
-$("#influxTest").onclick = async () => {
-  $("#influxResult").textContent = "Teste …";
-  const r = await api("/api/settings/influx/test", {method: "POST", body: influxBody()}).catch(err => ({ok: false, error: err.message}));
-  $("#influxResult").textContent = r.ok ? `OK – InfluxDB ${r.version}, Testpunkt in Measurement "datacollector_selftest" geschrieben.` : "Fehler: " + r.error;
+
+function targetBadge(st) {
+  if (!st || !st.enabled) return ["inaktiv", ""];
+  if (st.ok === true) return ["OK", "ok"];
+  if (st.ok === false) return ["Fehler", "err"];
+  return ["wartet", "warn"];
+}
+
+function renderTargetList() {
+  $("#targetList").innerHTML = TARGETS.map(t => {
+    const [txt, cls] = targetBadge(TSTATUS[t.id]);
+    return `<li data-id="${t.id}" class="${t.id === TSEL ? "sel" : ""}"><span>${esc(t.name)}<br><small>${esc(TTYPES[t.type]?.label || t.type)}</small></span><span class="badge ${cls}">${txt}</span></li>`;
+  }).join("") || `<li class="muted">Noch keine Datenbank</li>`;
+  $$("#targetList li[data-id]").forEach(li => li.onclick = () => { TSEL = +li.dataset.id; renderTargetList(); renderTarget(); });
+  const st = TSTATUS[TSEL], info = $("#targetStatus");
+  if (info && st) info.textContent = `${st.written} geschrieben · Puffer ${st.buffered} · verworfen ${st.dropped}` + (st.last_error ? `\nLetzter Fehler: ${st.last_error}` : "");
+}
+
+function targetFormHtml(t) {
+  const tt = TTYPES[t.type];
+  return `<label>Name *<input name="_name" value="${esc(t.name)}" required></label>
+    <label class="inline"><input type="checkbox" name="_enabled"${t.enabled ? " checked" : ""}> aktiv</label>
+    <p class="help full">${esc(tt.description)}</p>
+    ${tt.fields.map(f => fieldHtml(f, t.params?.[f.key])).join("")}`;
+}
+
+function readTarget(form, type) {
+  return {name: form.elements._name.value.trim(), type, enabled: form.elements._enabled.checked,
+          params: readFields(form, TTYPES[type].fields)};
+}
+
+async function testTarget(form, type, id, out) {
+  out.textContent = "Teste …";
+  const r = await api(`/api/targets/test${id ? "?id=" + id : ""}`, {method: "POST", body: readTarget(form, type)})
+    .catch(err => ({ok: false, error: err.message}));
+  out.textContent = r.ok ? "OK – " + r.info : "Fehler: " + r.error;
+}
+
+function renderTarget() {
+  const t = TARGETS.find(x => x.id === TSEL), box = $("#targetDetail");
+  if (!t) return;
+  box.innerHTML = `<div class="card"><div class="row space"><h2>${esc(t.name)} – ${esc(TTYPES[t.type]?.label || t.type)}</h2>
+      <button class="danger" id="tDel">Löschen</button></div>
+    <form id="tForm" class="grid" autocomplete="off">${targetFormHtml(t)}
+      <div class="full row"><button class="primary">Speichern</button><button type="button" id="tTest">Verbindung testen</button></div></form>
+    <pre class="result" id="tResult"></pre><pre class="result" id="targetStatus"></pre></div>`;
+  const form = $("#tForm");
+  form.onsubmit = async e => {
+    e.preventDefault();
+    try { await api(`/api/targets/${t.id}`, {method: "PUT", body: readTarget(form, t.type)}); await loadTargets(); $("#tResult").textContent = "Gespeichert."; }
+    catch (err) { $("#tResult").textContent = "Fehler: " + err.message; }
+  };
+  $("#tTest").onclick = () => testTarget(form, t.type, t.id, $("#tResult"));
+  $("#tDel").onclick = async () => {
+    if (!confirm(`Datenbank "${t.name}" entfernen? (Die Daten in der Datenbank bleiben erhalten.)`)) return;
+    await api(`/api/targets/${t.id}`, {method: "DELETE"}); TSEL = null; $("#targetDetail").innerHTML = ""; await loadTargets(); await loadAll();
+  };
+  renderTargetList();
+}
+
+$("#newTarget").onclick = () => {
+  openDialog(`<h2 class="full">Neue Datenbank</h2>
+    <label class="full">Typ<select name="_type">${Object.values(TTYPES).map(t => `<option value="${t.type_id}">${esc(t.label)}</option>`).join("")}</select></label>
+    <div id="tNewFields" class="full grid"></div>
+    <div class="full row"><button type="button" id="tNewTest">Verbindung testen</button></div><pre class="result full" id="tNewResult"></pre>`,
+    async form => {
+      const res = await api("/api/targets", {method: "POST", body: readTarget(form, form.elements._type.value)});
+      TSEL = res.id; await loadTargets(); await loadAll();
+    },
+    form => {
+      const upd = () => { const type = form.elements._type.value;
+        $("#tNewFields").innerHTML = targetFormHtml({type, name: TTYPES[type].label, enabled: true, params: {}}); };
+      form.elements._type.onchange = upd; upd();
+      $("#tNewTest").onclick = () => testTarget(form, form.elements._type.value, null, $("#tNewResult"));
+    });
 };
 
 // ---------- Import ----------

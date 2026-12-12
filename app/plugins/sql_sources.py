@@ -1,0 +1,91 @@
+"""SQL-Datenquellen: Microsoft SQL Server, MariaDB/MySQL, PostgreSQL."""
+from __future__ import annotations
+
+from .base import Field
+from ._sql import SqlPlugin, sql_fields
+
+NUMERIC_HINT = "nur Spalten mit Zahlen-/Bool-Typ"
+
+
+class MssqlPlugin(SqlPlugin):
+    type_id = "mssql"
+    label = "Microsoft SQL Server"
+    description = "Liest Werte per SQL-Abfrage aus MSSQL (Treiber: pymssql/FreeTDS)."
+    connection_fields = sql_fields(1433, [
+        Field("instance", "Instanzname", help="Nur bei benannter Instanz ohne festen Port, z. B. SQLEXPRESS"),
+    ])
+    browse_sql = """
+        SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS
+        WHERE DATA_TYPE IN ('int','bigint','smallint','tinyint','bit','decimal','numeric','float','real','money','smallmoney')
+        ORDER BY TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION"""
+
+    def _open(self):
+        import pymssql
+        p = self.params
+        server = p["host"] + (f"\\{p['instance']}" if p.get("instance") else "")
+        kwargs = dict(server=server, user=p["user"], password=p.get("password") or "", database=p["database"],
+                      login_timeout=int(p.get("timeout") or 10), timeout=int(p.get("timeout") or 10), autocommit=False)
+        if not p.get("instance"):
+            kwargs["port"] = str(int(p.get("port") or 1433))
+        return pymssql.connect(**kwargs)
+
+    def latest_sql(self, schema, table, col):
+        return f"SELECT TOP 1 {self.q(col)} FROM {self.q(schema)}.{self.q(table)}"
+
+    @staticmethod
+    def q(name):
+        return "[" + str(name).replace("]", "]]") + "]"
+
+
+class MariaDbPlugin(SqlPlugin):
+    type_id = "mariadb"
+    label = "MariaDB / MySQL"
+    description = "Liest Werte per SQL-Abfrage aus MariaDB oder MySQL (Treiber: PyMySQL)."
+    connection_fields = sql_fields(3306)
+    browse_sql = """
+        SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE()
+          AND DATA_TYPE IN ('int','bigint','smallint','tinyint','mediumint','bit','decimal','float','double')
+        ORDER BY TABLE_NAME, ORDINAL_POSITION"""
+
+    def _open(self):
+        import pymysql
+        p = self.params
+        t = int(p.get("timeout") or 10)
+        return pymysql.connect(host=p["host"], port=int(p.get("port") or 3306), user=p["user"],
+                               password=p.get("password") or "", database=p["database"], connect_timeout=t,
+                               read_timeout=t, autocommit=False, charset="utf8mb4")
+
+    def latest_sql(self, schema, table, col):
+        return f"SELECT {self.q(col)} FROM {self.q(schema)}.{self.q(table)} LIMIT 1"
+
+    @staticmethod
+    def q(name):
+        return "`" + str(name).replace("`", "``") + "`"
+
+    def _run(self, sql):
+        self.conn.ping(reconnect=False)
+        return super()._run(sql)
+
+
+class PostgresPlugin(SqlPlugin):
+    type_id = "postgres"
+    label = "PostgreSQL"
+    description = "Liest Werte per SQL-Abfrage aus PostgreSQL (Treiber: psycopg 3)."
+    connection_fields = sql_fields(5432, [
+        Field("sslmode", "SSL", "select", "prefer", options=["disable", "prefer", "require"]),
+    ])
+    browse_sql = """
+        SELECT table_schema, table_name, column_name, data_type FROM information_schema.columns
+        WHERE table_schema NOT IN ('pg_catalog','information_schema')
+          AND data_type IN ('integer','bigint','smallint','numeric','real','double precision','boolean')
+        ORDER BY table_schema, table_name, ordinal_position"""
+
+    def _open(self):
+        import psycopg
+        p = self.params
+        t = int(p.get("timeout") or 10)
+        return psycopg.connect(host=p["host"], port=int(p.get("port") or 5432), dbname=p["database"],
+                               user=p["user"], password=p.get("password") or "", connect_timeout=t,
+                               sslmode=p.get("sslmode") or "prefer",
+                               options=f"-c statement_timeout={t * 1000}")

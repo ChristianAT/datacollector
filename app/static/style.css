@@ -30,3 +30,7 @@ th{font-size:12px;color:var(--muted);font-weight:500}td.val{font-variant-numeric
 dialog{border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--fg);width:min(640px,95vw)}
 dialog::backdrop{background:#0006}code{font-size:12px}
 aside li .badge{align-self:flex-start;white-space:nowrap}
+textarea{font:12px ui-monospace,monospace;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg);resize:vertical}
+#dlgForm label:has(textarea){grid-column:1/-1}
+.lbl{font-size:13px;color:var(--muted);display:block;margin-bottom:3px}
+.row label.inline{margin:0 12px 4px 0;gap:5px;color:var(--fg)}

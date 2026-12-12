@@ -1,0 +1,143 @@
+"""Gemeinsame Basis für SQL-Datenquellen (MSSQL, MariaDB/MySQL, PostgreSQL).
+
+Jede Variable ist eine SQL-Abfrage. Ausgewertet wird die erste Zeile:
+- eine Spalte  -> ein Wert (Feld = Variablenname)
+- mehrere Spalten -> je Spalte ein Feld (Variablenname.Spalte)
+Abfragen laufen in einer Transaktion, die danach zurückgerollt wird.
+Empfehlung: einen Datenbank-Benutzer nur mit Leserechten verwenden.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import decimal
+import re
+
+from .base import ConnectionPlugin, Field
+
+_WRITE_RE = re.compile(r"^\s*(insert|update|delete|drop|alter|create|truncate|merge|grant|revoke|exec|execute|call)\b", re.I)
+
+
+def _norm_value(v):
+    if isinstance(v, decimal.Decimal):
+        return float(v)
+    if isinstance(v, (bytes, bytearray, memoryview)):
+        return bytes(v).hex()
+    if isinstance(v, (dt.datetime, dt.date, dt.time)):
+        return v.isoformat()
+    if isinstance(v, dt.timedelta):
+        return v.total_seconds()
+    return v
+
+
+def sql_fields(default_port: int, extra: list[Field] | None = None) -> list[Field]:
+    return [
+        Field("host", "Server", required=True),
+        Field("port", "Port", "number", default_port),
+        Field("database", "Datenbank", required=True),
+        Field("user", "Benutzer", required=True),
+        Field("password", "Passwort", "password"),
+        *(extra or []),
+        Field("timeout", "Timeout (s)", "number", 10),
+    ]
+
+
+SQL_VARIABLE_FIELDS = [
+    Field("query", "SQL-Abfrage", "textarea", required=True,
+          help="Nur lesen (SELECT). Erste Zeile wird ausgewertet; mehrere Spalten = mehrere Felder. "
+               "Beispiel: SELECT TOP 1 leistung, temperatur FROM messwerte ORDER BY zeit DESC"),
+]
+
+
+class SqlPlugin(ConnectionPlugin):
+    variable_fields = SQL_VARIABLE_FIELDS
+    supports_browse = True
+    #: Abfrage, die (schema, tabelle, spalte, typ) liefert – für "Variablen suchen"
+    browse_sql = ""
+
+    def __init__(self, params):
+        super().__init__(params)
+        self.conn = None
+
+    def _open(self):
+        raise NotImplementedError
+
+    def connect(self):
+        self.conn = self._open()
+
+    def disconnect(self):
+        if self.conn is not None:
+            try:
+                self.conn.close()
+            except Exception:
+                pass
+            self.conn = None
+
+    def _run(self, sql):
+        cur = self.conn.cursor()
+        try:
+            cur.execute(sql)
+            row = cur.fetchone() if cur.description else None
+            cols = [d[0] for d in cur.description] if cur.description else []
+            return cols, row
+        finally:
+            try:
+                cur.close()
+            finally:
+                self.conn.rollback()
+
+    def read(self, variables):
+        out = {}
+        for v in variables:
+            sql = (v.get("query") or "").strip().rstrip(";")
+            if not sql:
+                out[v["id"]] = ValueError("SQL-Abfrage fehlt")
+                continue
+            if _WRITE_RE.match(sql):
+                out[v["id"]] = ValueError("Nur lesende Abfragen (SELECT/WITH) erlaubt")
+                continue
+            try:
+                cols, row = self._run(sql)
+            except Exception as e:
+                if self._is_disconnect(e):
+                    raise
+                out[v["id"]] = e
+                continue
+            if row is None:
+                continue  # keine Zeile -> nichts schreiben
+            if len(row) == 1:
+                out[v["id"]] = _norm_value(row[0])
+            else:
+                out[v["id"]] = {str(c or f"spalte{i + 1}"): _norm_value(x) for i, (c, x) in enumerate(zip(cols, row))
+                                if x is not None}
+        return out
+
+    def _is_disconnect(self, e) -> bool:
+        txt = f"{type(e).__name__} {e}".lower()
+        return any(k in txt for k in ("operationalerror", "interfaceerror", "connection", "server has gone away",
+                                      "lost connection", "closed"))
+
+    def browse(self):
+        cur = self.conn.cursor()
+        try:
+            cur.execute(self.browse_sql)
+            rows = cur.fetchall()
+        finally:
+            cur.close()
+            self.conn.rollback()
+        items = []
+        for schema, table, col, typ in rows[:5000]:
+            items.append({
+                "name": f"{table}.{col}",
+                "label": f"{schema}.{table}.{col}",
+                "info": str(typ),
+                "params": {"query": self.latest_sql(schema, table, col)},
+            })
+        return items
+
+    def latest_sql(self, schema, table, col) -> str:
+        """Vorschlag für die Abfrage beim Übernehmen aus der Suche (ohne Sortierung, bitte anpassen)."""
+        return f"SELECT {self.q(col)} FROM {self.q(schema)}.{self.q(table)} LIMIT 1"
+
+    @staticmethod
+    def q(name):
+        return '"' + str(name).replace('"', '""') + '"'

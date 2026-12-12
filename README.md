@@ -1,7 +1,9 @@
 # Datencollector
 
-Docker-Container für Unraid: liest Werte aus Geräten und schreibt sie nach InfluxDB.
-Verbindungstypen: **Siemens S7 (S7CommPlus)**, **Siemens S7 (PUT/GET)**, **Modbus TCP**, **MQTT**, **Simulator**.
+Docker-Container für Unraid: liest Werte aus Geräten und schreibt sie in eine oder mehrere Datenbanken.
+
+* **Quellen (Verbindungen):** Siemens S7 (S7CommPlus), Siemens S7 (PUT/GET), Modbus TCP, MQTT, SQL-Abfragen (MSSQL/MariaDB/PostgreSQL), Simulator
+* **Ziele (Datenbanken):** InfluxDB 2.x, Microsoft SQL Server, MariaDB/MySQL, PostgreSQL – pro Verbindung auswählbar
 Alles wird über die Weboberfläche eingerichtet: Verbindung anlegen, Variablen wählen, starten.
 
 ## Inhalt
@@ -10,7 +12,7 @@ Alles wird über die Weboberfläche eingerichtet: Verbindung anlegen, Variablen 
 |---|---|
 | `app/main.py` | WebUI-Server und REST-API (FastAPI) |
 | `app/collector.py` | Ein Lese-Thread pro Verbindung, automatische Wiederverbindung |
-| `app/influx.py` | Gepuffertes Schreiben nach InfluxDB (puffert bis 200 000 Punkte, wenn Influx weg ist) |
+| `app/targets.py` | Schreibziele (InfluxDB, MSSQL, MariaDB, PostgreSQL); je Ziel eigener Puffer (bis 200 000 Datensätze) |
 | `app/store.py` | Konfiguration in SQLite unter `/data/collector.db` |
 | `app/plugins/` | Verbindungstypen. Jede Datei = ein Typ, wird automatisch geladen |
 | `app/static/` | Weboberfläche |
@@ -40,11 +42,12 @@ Ohne GitHub geht es weiterhin lokal: Ordner nach `/mnt/user/appdata/datacollecto
 
 ## Einrichtung in der WebUI
 
-1. **InfluxDB**-Reiter: URL (z. B. `http://<unraid-ip>:8086`), Organisation, Bucket, API-Token → *Verbindung testen* → *Speichern*.
-   Token in InfluxDB unter *Load Data → API Tokens* anlegen (Schreibrecht auf den Bucket genügt).
+1. Reiter **Datenbanken → + Neue Datenbank**: Typ wählen (InfluxDB, MSSQL, MariaDB, PostgreSQL), Zugangsdaten eintragen → *Verbindung testen* → *Speichern*. Es können beliebig viele Datenbanken angelegt werden.
+   InfluxDB-Token unter *Load Data → API Tokens* anlegen (Schreibrecht auf den Bucket genügt).
 2. **+ Neue Verbindung** → Typ *Siemens S7 (S7CommPlus)*, IP der SPS, TLS `auto`.
 3. **Variablen suchen** liest die Symboltabelle aus der SPS – Variablen anhaken und übernehmen. Oder **+ Variable** und Adresse eintippen.
-4. **Test lesen** prüft alles einmal, ohne zu schreiben. Dann **Starten**.
+4. In den Einstellungen der Verbindung unter **Schreiben nach** die Datenbanken anhaken. Nichts angehakt = in alle aktiven Datenbanken.
+5. **Test lesen** prüft alles einmal, ohne zu schreiben. Dann **Starten**.
 
 ### Adressen
 
@@ -53,11 +56,31 @@ Ohne GitHub geht es weiterhin lokal: Ordner nach `/mnt/user/appdata/datacollecto
   Datentyp `auto` errät aus der Adresse (DBD → REAL, DBW → INT). Für DINT/DWORD/UINT etc. Typ explizit wählen.
   Absolute Adressen in DBs funktionieren nur bei **nicht optimierten** Bausteinen.
 
-### So landen die Daten in InfluxDB
+### So landen die Daten in der Datenbank
 
-* Measurement = Verbindungsname (oder eigenes, pro Verbindung oder Variable)
-* Tag `connection=<Verbindungsname>` + eigene Tags (z. B. `standort=keller`)
-* Feld = Variablenname, Wert × Faktor + Offset
+**InfluxDB:** Measurement = Verbindungsname (oder eigenes, pro Verbindung oder Variable), Tag `connection=<Verbindungsname>` + eigene Tags (z. B. `standort=keller`), Feld = Variablenname, Wert × Faktor + Offset.
+
+**MSSQL / MariaDB / PostgreSQL:** Eine Zeile pro Wert („langes Format“), die Tabelle (Standard `messwerte`) wird beim ersten Schreiben automatisch angelegt:
+
+| Spalte | Inhalt |
+|---|---|
+| `id` | laufende Nummer |
+| `zeit` | Zeitstempel in **UTC** (Millisekunden) |
+| `measurement` | wie bei InfluxDB |
+| `verbindung` | Name der Verbindung |
+| `feld` | Variablenname (bei Structs/JSON z. B. `Motor.Status`) |
+| `wert_num` | Zahlenwert (bool als 0/1) |
+| `wert_text` | Textwert, falls keine Zahl |
+| `tags` | weitere Tags als JSON |
+
+Beispiel (PostgreSQL), letzter Wert je Feld:
+```sql
+SELECT DISTINCT ON (verbindung, feld) verbindung, feld, zeit, wert_num
+FROM messwerte ORDER BY verbindung, feld, zeit DESC;
+```
+Der Datenbank-Benutzer braucht Rechte für `CREATE TABLE` (einmalig) und `INSERT`. Alternativ die Tabelle vorher selbst anlegen.
+
+Fällt eine Datenbank aus, puffert der Collector für genau diese Datenbank und schreibt nach, sobald sie wieder erreichbar ist. Die anderen laufen unabhängig weiter.
 
 ## Modbus TCP
 
@@ -74,6 +97,10 @@ Ohne GitHub geht es weiterhin lokal: Ordner nach `/mnt/user/appdata/datacollecto
 * „Max. Alter“ verhindert, dass alte (z. B. retained) Werte endlos weitergeschrieben werden, wenn ein Gerät offline ist.
 
 Hinweis: Alle Zahlen werden als Float nach InfluxDB geschrieben, damit es keine Feldtyp-Konflikte gibt (InfluxDB lehnt z. B. `21` nach `21.4` im selben Feld ab).
+
+## SQL als Quelle
+
+Zusätzlich können MSSQL/MariaDB/PostgreSQL auch als **Verbindung** (Quelle) angelegt werden: jede Variable ist eine `SELECT`-Abfrage, die erste Zeile wird gelesen (mehrere Spalten = mehrere Felder). Schreibende Befehle werden abgelehnt, die Transaktion wird immer zurückgerollt.
 
 ## TIA-Portal-Einstellungen für die S7-1214C G2
 
@@ -111,4 +138,5 @@ Image neu bauen, fertig – Formulare in der WebUI entstehen automatisch aus `co
 * [python-snap7](https://pypi.org/project/python-snap7/) 3.8 (S7comm PUT/GET)
 * [pymodbus](https://pypi.org/project/pymodbus/) 3.16 (Modbus TCP)
 * [paho-mqtt](https://pypi.org/project/paho-mqtt/) 2.1 (MQTT)
+* [pymssql](https://pypi.org/project/pymssql/), [PyMySQL](https://pypi.org/project/PyMySQL/), [psycopg 3](https://pypi.org/project/psycopg/) (SQL)
 * [influxdb-client](https://pypi.org/project/influxdb-client/) (InfluxDB 2.x; 1.8 über Kompatibilitäts-API)
