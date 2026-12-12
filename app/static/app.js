@@ -238,6 +238,9 @@ function renderDetail() {
     flash(box, `OK in ${r.ms} ms\n${Object.entries(r.info || {}).map(([k, v]) => `${k}: ${v}`).join("\n")}\n\n${lines.join("\n")}`);
   };
   $(".browseBtn", box).onclick = e => doBrowse(c, box, e.target);
+  $(".etsBtn", box).classList.toggle("hidden", c.type !== "knx");
+  $(".etsBtn", box).onclick = () => $(".etsFile", box).click();
+  $(".etsFile", box).onchange = e => { const f = e.target.files[0]; e.target.value = ""; if (f) etsImport(c, box, f, ""); };
   $(".addVar", box).onclick = () => editVar(c);
   renderVars(c, box);
   updateDetailStatus();
@@ -362,12 +365,32 @@ function editVar(c, v) {
     });
 }
 
+async function etsImport(c, box, file, pw) {
+  flash(box, `Lese ${file.name} …`);
+  const r = await fetch(`/api/connections/${c.id}/ets-import?filename=${encodeURIComponent(file.name)}`,
+    {method: "POST", body: file, headers: {"X-DC": "1", "Content-Type": "application/octet-stream", "X-ETS-Password": pw}})
+    .then(x => x.ok ? x.json() : x.json().then(j => ({ok: false, error: j.detail || x.statusText})))
+    .catch(err => ({ok: false, error: err.message}));
+  if (!r.ok && r.password_needed) {
+    return openDialog(`<h2 class="full">Projektpasswort</h2><p class="full help">${esc(r.error)}</p>
+      <label class="full">Passwort des ETS-Projekts<input name="pw" type="password" autocomplete="off" required></label>`,
+      async f => { const p = f.elements.pw.value; setTimeout(() => etsImport(c, box, file, p), 0); });
+  }
+  if (!r.ok) return flash(box, "ETS-Import fehlgeschlagen: " + r.error);
+  showFound(c, box, r.items, `${r.items.length} Gruppenadressen aus ${file.name}. Gewünschte anhaken und übernehmen.`);
+}
+
 async function doBrowse(c, box, btn) {
   btn.disabled = true; flash(box, "Suche Variablen im Gerät …");
   const r = await api(`/api/connections/${c.id}/browse`, {method: "POST"}).catch(err => ({ok: false, error: err.message}));
   btn.disabled = false;
   if (!r.ok) return flash(box, "Suchen fehlgeschlagen: " + r.error);
-  flash(box, `${r.items.length} Variablen gefunden.`);
+  showFound(c, box, r.items, `${r.items.length} Variablen gefunden.`);
+}
+
+function showFound(c, box, items, msg) {
+  const r = {items};
+  flash(box, msg);
   const card = $(".browse", box); card.classList.remove("hidden");
   const key = it => JSON.stringify(it.params);
   const pkeys = Object.keys(r.items[0]?.params || {});

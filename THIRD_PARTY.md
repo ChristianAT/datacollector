@@ -20,6 +20,8 @@ installieren sie unverändert aus PyPI.
 | psycopg, psycopg-binary | PostgreSQL | LGPL-3.0 |
 | ldap3 | Anmeldung mit Domänenkonto (Active Directory/LDAP) | LGPL-3.0 |
 | xknx, ifaddr | KNX (KNXnet/IP) | MIT |
+| pyzipper, pycryptodomex | ETS-Import: passwortgeschützte Projekte (AES-Zip) | MIT, BSD/Public Domain |
+| defusedxml | ETS-Import: sicheres Lesen von XML | PSF-2.0 |
 | apprise | Benachrichtigungen | BSD-2-Clause |
 | uPlot (in `app/static/`) | Verlaufsdiagramme | MIT (siehe `uPlot.LICENSE`) |
 | pywebview, pystray, Pillow, pywin32 | nur Windows-Programm | BSD-3-Clause, LGPL-3.0, MIT-CMU, PSF |

@@ -29,7 +29,7 @@ logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("datacollector")
 STATIC = os.path.join(os.path.dirname(__file__), "static")
-VERSION = "0.19.2"
+VERSION = "0.20.0"
 
 
 @asynccontextmanager
@@ -88,7 +88,8 @@ ADMIN_ONLY = [("*", r"/api/users.*"), ("*", r"/api/auth/.*"), ("GET", r"/api/aud
               ("*", r"/api/web-access"), ("*", r"/api/update.*")]
 # Aufrufe, die nur lesen, obwohl sie POST sind (nicht ins Änderungsprotokoll)
 READ_POSTS = [r"/api/history", r"/api/views/\d+/history", r"/api/connections/\d+/test", r"/api/connections/\d+/browse",
-              r"/api/targets/test", r"/api/notify/test", r"/api/auth/ldap/test", r"/api/login", r"/api/logout"]
+              r"/api/targets/test", r"/api/notify/test", r"/api/auth/ldap/test", r"/api/login", r"/api/logout",
+              r"/api/connections/\d+/ets-import"]
 
 
 def _match(rules, method, path):
@@ -854,6 +855,36 @@ def bulk_update_vars(cid: int, b: BulkUpdate, request: Request):
 
 
 CSV_BASE = ["name", "enabled", "scale", "offset", "measurement", "tags", "schreiben", "totzone", "spaetestens_s"]
+
+
+@app.post("/api/connections/{cid}/ets-import")
+async def ets_import(cid: int, request: Request, filename: str = ""):
+    """ETS-Projekt (.knxproj) oder Gruppenadressen-Export (XML/CSV) lesen -> Auswahlliste (es wird nichts gespeichert)."""
+    from .plugins import _ets
+    from .plugins.knx import ets_items
+    c = _conn_or_404(cid)
+    if c["type"] != "knx":
+        raise HTTPException(400, "ETS-Import nur bei KNX-Verbindungen")
+    if int(request.headers.get("content-length") or 0) > _ets.MAX_UPLOAD:
+        raise HTTPException(413, "Datei zu groß (max. 60 MB)")
+    raw = bytearray()
+    async for chunk in request.stream():
+        raw += chunk
+        if len(raw) > _ets.MAX_UPLOAD:
+            raise HTTPException(413, "Datei zu groß (max. 60 MB)")
+    pw = request.headers.get("x-ets-password", "")
+    try:
+        entries = await run_in_threadpool(_ets.parse, bytes(raw), filename[:200], pw)
+    except _ets.PasswordNeeded as e:
+        return {"ok": False, "password_needed": True, "error": str(e)}
+    except _ets.EtsError as e:
+        return {"ok": False, "error": str(e)}
+    except Exception as e:
+        log.warning("ETS-Import fehlgeschlagen: %s", e)
+        return {"ok": False, "error": "Datei konnte nicht gelesen werden"}
+    if not entries:
+        return {"ok": False, "error": "Keine Gruppenadressen in der Datei gefunden"}
+    return {"ok": True, "items": ets_items(entries)}
 
 
 @app.get("/api/connections/{cid}/variables.csv")

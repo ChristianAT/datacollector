@@ -334,3 +334,31 @@ class KnxPlugin(ConnectionPlugin):
                           "info": f"{val} (vermutlich DPT {d or '?'}; bitte prüfen)",
                           "params": {"ga": ga, "dpt": dpt_opt}})
         return items
+
+
+def ets_items(entries: list[dict]) -> list[dict]:
+    """Einträge aus dem ETS-Import -> Suchergebnis-Format der Oberfläche."""
+    def dpt_option(d):
+        if not d:
+            return "auto"
+        exact = next((o for o in DPTS if o.split()[0] == d), None)
+        if exact:
+            return exact
+        main = d.split(".")[0] + "."
+        return next((o for o in DPTS if o.startswith(main)), "auto")
+    items, seen = [], {}
+    for e in entries:
+        nm = e.get("name") or e["ga"]
+        seen[nm] = seen.get(nm, 0) + 1
+        if seen[nm] > 1:          # gleicher Name mehrfach -> Gruppenadresse anhängen
+            nm = f"{nm} {e['ga'].replace('/', '-')}"
+        opt = dpt_option(e.get("dpt"))
+        info = f"DPT {e['dpt']}" if e.get("dpt") else "ohne DPT"
+        if opt == "auto" and e.get("dpt"):
+            info += " (nicht in der Liste, bitte prüfen)"
+        if e.get("desc"):
+            info += " · " + e["desc"][:60]
+        items.append({"group": " › ".join(e.get("path") or []) or "Ohne Gruppe",
+                      "name": nm, "label": f"{e['ga']}  {e.get('name') or ''}".strip(),
+                      "info": info, "params": {"ga": e["ga"], "dpt": opt}})
+    return items

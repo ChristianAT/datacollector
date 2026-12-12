@@ -1,6 +1,6 @@
 # Unterstützte Geräte und Verbindungen
 
-Stand: v0.19.2 (Dezember 2026). Diese Liste zeigt, welche Geräte der Datencollector lesen kann, über welche Schnittstelle und wie weit das geprüft ist.
+Stand: v0.20.0 (Dezember 2026). Diese Liste zeigt, welche Geräte der Datencollector lesen kann, über welche Schnittstelle und wie weit das geprüft ist.
 
 **Teststand**
 * ✅ **Echt im Einsatz:** im eigenen Betrieb an echter Hardware bzw. echtem Dienst bestätigt.
@@ -24,7 +24,7 @@ Wer ein Gerät erfolgreich (oder erfolglos) betreibt: bitte als Issue melden, da
 
 | Gerät | Verbindung | Schnittstelle | Teststand |
 |---|---|---|---|
-| KNX über IP-Schnittstelle (MDT, Weinzierl, Gira, Siemens, ABB …) | KNX (KNXnet/IP), Tunneling UDP/TCP | UDP/TCP 3671, optional KNX IP Secure | 🧪 (gegen knxd) |
+| KNX über IP-Schnittstelle (MDT, Weinzierl, Gira, Siemens, ABB …) | KNX (KNXnet/IP), Tunneling UDP/TCP, Gruppenadressen per ETS-Import | UDP/TCP 3671, optional KNX IP Secure | 🧪 (gegen knxd) |
 | KNX-IP-Router | KNX (KNXnet/IP), Routing | Multicast 224.0.23.12 | 🧪 |
 
 ## Wechselrichter und Zähler (PV)
