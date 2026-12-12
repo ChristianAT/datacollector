@@ -3,6 +3,7 @@
 Liest Werte aus Geräten und schreibt sie in eine oder mehrere Datenbanken. Läuft als Docker-Container (z. B. auf Unraid), als Windows-Programm oder direkt auf einem Raspberry Pi.
 
 * **Quellen (Verbindungen):** Siemens S7 (S7CommPlus), Siemens S7 (PUT/GET), Modbus TCP mit Gerätevorlagen (SMA, Fronius, SolarEdge/SunSpec, Eastron, Wallboxen KEBA, Alfen, Phoenix/Wallbe, Webasto, Mennekes), Modbus RTU (RS485), MQTT, OPC UA, SNMP, Fronius (Solar API), KEBA-Wallbox (UDP), go-e Charger, evcc, HTTP/REST (JSON), Shelly, Tasmota, Home Assistant, IP-Symcon, Stromzähler-Lesekopf (SML/D0, USB/TCP/WLAN), Wasserzähler (AI-on-the-Edge), SQL-Abfragen (MSSQL/MariaDB/PostgreSQL), Simulator
+* **Geräteliste:** alle unterstützten Geräte mit Schnittstelle und Teststand stehen in [GERAETE.md](GERAETE.md).
 * **Ziele (Datenbanken):** InfluxDB 2.x, Microsoft SQL Server, MariaDB/MySQL, PostgreSQL – pro Verbindung auswählbar
 * **Verlauf und Benutzer:** Diagramme direkt aus der Datenbank, voreingestellte Ansichten für Betrachter im Browser, Benutzerverwaltung mit Rollen (Admin/Bearbeiter/Betrachter) und Anmeldung mit Active-Directory-Konto
 
