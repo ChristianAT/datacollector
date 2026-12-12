@@ -583,3 +583,106 @@ class EvccPlugin(_HttpBase):
         items = leaves_items(self._state(), lambda p: {"json_path": p, "datatype": "auto"})
         return [i for i in items if not i["label"].startswith(self.SKIP)
                 and isinstance(i["info"], str) and i["info"] not in ("", "None")]
+
+
+# -------------------------------------------------------------------------- go-e
+# (Name, Beschreibung, v2-Funktion, v1-Funktion) – v1 = alte API /status (Charger V2 ohne API v2)
+def _idx(doc, key, i):
+    arr = doc.get(key)
+    return arr[i] if isinstance(arr, list) and len(arr) > i else None
+
+
+GOE_VALUES = {
+    "leistung": ("Ladeleistung [W]", lambda d: _idx(d, "nrg", 11), lambda d: _f(_idx(d, "nrg", 11), 10)),
+    "energie_ladung": ("Energie aktuelle Ladung [Wh]", lambda d: d.get("wh"), lambda d: _f(d.get("dws"), 1 / 360)),
+    "energie_gesamt": ("Energie gesamt [Wh]", lambda d: d.get("eto"), lambda d: _f(d.get("eto"), 100)),
+    "zustand": ("Zustand (1 bereit, 2 lädt, 3 wartet auf Auto, 4 fertig, 5 Fehler)",
+                lambda d: d.get("car"), lambda d: _f(d.get("car"), 1)),
+    "strom_vorgabe": ("Strom-Vorgabe [A]", lambda d: d.get("amp"), lambda d: _f(d.get("amp"), 1)),
+    "spannung_l1": ("Spannung L1 [V]", lambda d: _idx(d, "nrg", 0), lambda d: _f(_idx(d, "nrg", 0), 1)),
+    "spannung_l2": ("Spannung L2 [V]", lambda d: _idx(d, "nrg", 1), lambda d: _f(_idx(d, "nrg", 1), 1)),
+    "spannung_l3": ("Spannung L3 [V]", lambda d: _idx(d, "nrg", 2), lambda d: _f(_idx(d, "nrg", 2), 1)),
+    "strom_l1": ("Strom L1 [A]", lambda d: _idx(d, "nrg", 4), lambda d: _f(_idx(d, "nrg", 4), 0.1)),
+    "strom_l2": ("Strom L2 [A]", lambda d: _idx(d, "nrg", 5), lambda d: _f(_idx(d, "nrg", 5), 0.1)),
+    "strom_l3": ("Strom L3 [A]", lambda d: _idx(d, "nrg", 6), lambda d: _f(_idx(d, "nrg", 6), 0.1)),
+    "leistung_l1": ("Leistung L1 [W]", lambda d: _idx(d, "nrg", 7), lambda d: _f(_idx(d, "nrg", 7), 100)),
+    "leistung_l2": ("Leistung L2 [W]", lambda d: _idx(d, "nrg", 8), lambda d: _f(_idx(d, "nrg", 8), 100)),
+    "leistung_l3": ("Leistung L3 [W]", lambda d: _idx(d, "nrg", 9), lambda d: _f(_idx(d, "nrg", 9), 100)),
+    "temperatur": ("Temperatur [°C]", lambda d: _idx(d, "tma", 0), lambda d: _f(d.get("tmp"), 1)),
+    "fehler": ("Fehlercode (0 = kein Fehler)", lambda d: d.get("err"), lambda d: _f(d.get("err"), 1)),
+}
+
+
+def _f(x, factor):
+    try:
+        return float(x) * factor
+    except (TypeError, ValueError):
+        return None
+
+
+class GoePlugin(_HttpBase):
+    type_id = "goe"
+    label = "go-e Charger"
+    description = ("go-eCharger (HOMEfix, HOME+, Gemini) über die lokale HTTP-API. In der go-e-App unter "
+                   "Internet → Erweiterte Einstellungen „Lokale HTTP API v2“ aktivieren. Ältere Geräte nutzen API v1.")
+    connection_fields = [
+        Field("host", "IP-Adresse", required=True),
+        Field("timeout", "Timeout (s)", "number", 5),
+    ]
+    variable_fields = [
+        Field("value", "Wert", "select", "leistung", options=list(GOE_VALUES)),
+        Field("key", "Eigener API-Schlüssel (optional)", help="Statt Wert direkt einen API-v2-Schlüssel lesen, z. B. nrg[11] oder cdi.value"),
+    ]
+
+    def connect(self):
+        import requests
+        host = self.params["host"].strip()
+        self.base = (host if host.startswith("http") else f"http://{host}").rstrip("/")
+        self.s = requests.Session()
+        try:
+            doc = get_json(self.s, self.base + "/api/status", self.timeout)
+            self.v2 = isinstance(doc, dict) and "car" in doc
+        except Exception:
+            self.v2 = False
+        if not self.v2:
+            doc = get_json(self.s, self.base + "/status", self.timeout)
+            if not (isinstance(doc, dict) and "car" in doc):
+                raise ConnectionError("Keine go-e-API gefunden (API v2 in der App aktivieren)")
+
+    def _doc(self):
+        return get_json(self.s, self.base + ("/api/status" if self.v2 else "/status"), self.timeout)
+
+    def read(self, variables):
+        doc = self._doc()
+        out = {}
+        for v in variables:
+            try:
+                key = (v.get("key") or "").strip()
+                if key:
+                    val = extract(doc, key, "auto")
+                else:
+                    name = v.get("value") or "leistung"
+                    if name not in GOE_VALUES:
+                        raise ValueError(f"Unbekannter Wert {name}")
+                    val = GOE_VALUES[name][1 if self.v2 else 2](doc)
+                if val is None:
+                    continue
+                out[v["id"]] = float(val) if isinstance(val, (int, float)) and not isinstance(val, bool) else val
+            except Exception as e:
+                out[v["id"]] = e
+        return out
+
+    def browse(self):
+        doc = self._doc()
+        items = []
+        for name, (label, f2, f1) in GOE_VALUES.items():
+            try:
+                val = (f2 if self.v2 else f1)(doc)
+            except Exception:
+                val = None
+            if val is not None:
+                items.append({"name": name, "label": label, "info": str(val)[:40], "params": {"value": name}})
+        return items
+
+    def info(self):
+        return {"api": "v2" if self.v2 else "v1"}

@@ -109,13 +109,64 @@ function stateBadge(st) {
   return [st.state, "warn"];
 }
 
+let MULTI = false, MSEL = new Set();
 function renderList() {
   $("#connList").innerHTML = CONNS.map(c => {
     const [txt, cls] = stateBadge(STATUS[c.id]);
-    return `<li data-id="${c.id}" class="${c.id === SEL ? "sel" : ""}"><span>${esc(c.name)}<br><small>${esc(PLUGINS[c.type]?.label || c.type)}</small></span><span class="badge ${cls}">${txt}</span></li>`;
+    const box = MULTI ? `<input type="checkbox" class="csel"${MSEL.has(c.id) ? " checked" : ""}> ` : "";
+    return `<li data-id="${c.id}" class="${c.id === SEL && !MULTI ? "sel" : ""}"><span>${box}${esc(c.name)}<br><small>${esc(PLUGINS[c.type]?.label || c.type)}</small></span><span class="badge ${cls}">${txt}</span></li>`;
   }).join("") || `<li class="muted">Noch keine Verbindungen</li>`;
-  $$("#connList li[data-id]").forEach(li => li.onclick = () => { SEL = +li.dataset.id; renderList(); renderDetail(); });
+  $$("#connList li[data-id]").forEach(li => li.onclick = e => {
+    const id = +li.dataset.id;
+    if (MULTI) {
+      if (e.target.classList.contains("csel")) { e.target.checked ? MSEL.add(id) : MSEL.delete(id); }
+      else { MSEL.has(id) ? MSEL.delete(id) : MSEL.add(id); }
+      renderList(); return;
+    }
+    SEL = id; renderList(); renderDetail();
+  });
+  for (const id of [...MSEL]) if (!CONNS.some(c => c.id === id)) MSEL.delete(id);
+  $("#connMulti").textContent = MULTI ? "Mehrfachauswahl beenden" : "Mehrere auswählen";
+  $("#connBulkBar").classList.toggle("hidden", !MULTI);
+  $("#connBulkCount").textContent = `${MSEL.size} ausgewählt`;
 }
+
+$("#connMulti").onclick = e => { e.preventDefault(); MULTI = !MULTI; MSEL.clear(); renderList(); };
+async function connBulk(body) {
+  if (!MSEL.size) return;
+  await api("/api/connections/bulk-update", {method: "POST", body: {ids: [...MSEL], ...body}});
+  await loadAll();
+}
+$("#cbStart").onclick = () => connBulk({action: "start"});
+$("#cbStop").onclick = () => connBulk({action: "stop"});
+$("#cbDel").onclick = () => { if (MSEL.size && confirm(`${MSEL.size} Verbindungen mit allen Variablen löschen?`)) connBulk({action: "delete"}).then(() => MSEL.clear()); };
+$("#cbEdit").onclick = () => {
+  if (!MSEL.size) return;
+  openDialog(`<h2 class="full">${MSEL.size} Verbindungen gemeinsam bearbeiten</h2>
+    <p class="help full">Nur ausgefüllte bzw. angehakte Felder werden geändert.</p>
+    <label>Abfrageintervall (s)<input name="b_int" type="number" step="0.1" min="0.1" placeholder="unverändert"></label>
+    <label>Measurement<input name="b_meas" placeholder="unverändert (- = Standard)"></label>
+    <label>Tags hinzufügen/ändern<input name="b_tags" placeholder="z. B. standort=keller"></label>
+    <label>Schreiben<select name="b_wmode"><option value="">– unverändert –</option><option value="immer">jede Abfrage</option><option value="aenderung">nur bei Änderung</option></select></label>
+    <label>Totzone<input name="b_dead" type="number" step="any" min="0" placeholder="unverändert"></label>
+    <label>Spätestens schreiben nach (s)<input name="b_beat" type="number" step="1" min="0" placeholder="unverändert"></label>
+    <div class="full"><label class="inline"><input type="checkbox" name="b_settargets"> Schreiben nach ändern:</label>
+      <div class="row">${TARGETS.map(t => `<label class="inline"><input type="checkbox" name="b_target" value="${t.id}"> ${esc(t.name)}</label>`).join("") || `<span class="muted">Keine Datenbanken angelegt.</span>`}</div>
+      <span class="help">Nichts angehakt = in alle aktiven Datenbanken.</span></div>`,
+    async form => {
+      const E = form.elements, set = {};
+      if (E.b_int.value !== "") set.interval_s = Number(E.b_int.value);
+      if (E.b_meas.value !== "") set.measurement = E.b_meas.value === "-" ? "" : E.b_meas.value;
+      if (E.b_tags.value.trim()) { set.tags = strToTags(E.b_tags.value); set.tags_merge = true; }
+      if (E.b_settargets.checked) set.targets = $$("input[name=b_target]:checked", form).map(i => +i.value);
+      const wp = {};
+      if (E.b_wmode.value) wp.mode = E.b_wmode.value;
+      if (E.b_dead.value !== "") wp.deadband = Number(E.b_dead.value);
+      if (E.b_beat.value !== "") wp.heartbeat_s = Number(E.b_beat.value);
+      if (Object.keys(wp).length) set.write_patch = wp;
+      await connBulk({action: "update", set});
+    });
+};
 
 $("#newConn").onclick = () => {
   const types = Object.values(PLUGINS);

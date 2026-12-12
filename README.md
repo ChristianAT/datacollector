@@ -2,7 +2,7 @@
 
 Liest Werte aus Geräten und schreibt sie in eine oder mehrere Datenbanken. Läuft als Docker-Container (z. B. auf Unraid), als Windows-Programm oder direkt auf einem Raspberry Pi.
 
-* **Quellen (Verbindungen):** Siemens S7 (S7CommPlus), Siemens S7 (PUT/GET), Modbus TCP mit Gerätevorlagen (SMA, Fronius, SolarEdge/SunSpec, Eastron, KEBA), Modbus RTU (RS485), MQTT, OPC UA, SNMP, Fronius (Solar API), KEBA-Wallbox (UDP), evcc, HTTP/REST (JSON), Shelly, Tasmota, Home Assistant, IP-Symcon, Stromzähler-Lesekopf (SML/D0, USB/TCP/WLAN), Wasserzähler (AI-on-the-Edge), SQL-Abfragen (MSSQL/MariaDB/PostgreSQL), Simulator
+* **Quellen (Verbindungen):** Siemens S7 (S7CommPlus), Siemens S7 (PUT/GET), Modbus TCP mit Gerätevorlagen (SMA, Fronius, SolarEdge/SunSpec, Eastron, Wallboxen KEBA, Alfen, Phoenix/Wallbe, Webasto, Mennekes), Modbus RTU (RS485), MQTT, OPC UA, SNMP, Fronius (Solar API), KEBA-Wallbox (UDP), go-e Charger, evcc, HTTP/REST (JSON), Shelly, Tasmota, Home Assistant, IP-Symcon, Stromzähler-Lesekopf (SML/D0, USB/TCP/WLAN), Wasserzähler (AI-on-the-Edge), SQL-Abfragen (MSSQL/MariaDB/PostgreSQL), Simulator
 * **Ziele (Datenbanken):** InfluxDB 2.x, Microsoft SQL Server, MariaDB/MySQL, PostgreSQL – pro Verbindung auswählbar
 
 Alles wird über die Weboberfläche eingerichtet: Verbindung anlegen, Variablen wählen, starten.
@@ -98,12 +98,14 @@ Standardmäßig wird jeder gelesene Wert geschrieben (jede Abfrage). In den Verb
 
 ### Massenänderungen und CSV
 
+* **Mehrere Verbindungen:** in der Verbindungsliste *Mehrere auswählen* anklicken, Verbindungen anhaken und dann **Starten**, **Stoppen**, **Löschen** oder **Bearbeiten …**: Abfrageintervall, Measurement, Tags hinzufügen, Schreibmodus/Totzone/Spätestens-schreiben und Ziel-Datenbanken für alle gewählten Verbindungen. Nur ausgefüllte bzw. angehakte Felder werden geändert.
+
 * In der Variablenliste links Variablen anhaken (oben alle auf einmal). Dann **Aktivieren**, **Deaktivieren**, **Löschen** oder **Gemeinsam bearbeiten …**: Faktor, Offset, Measurement, Tags hinzufügen, Schreibmodus/Totzone sowie z. B. Datentyp oder Byte-Reihenfolge für alle gewählten Variablen. Nur ausgefüllte Felder werden geändert.
 * **CSV exportieren** lädt die Variablenliste als CSV (Trennzeichen `;`, öffnet direkt in Excel). Bearbeiten, speichern und mit **CSV importieren** wieder einlesen: Zeilen mit vorhandenem Namen werden aktualisiert, neue Namen angelegt. Spalten: `name`, `enabled` (1/0), `scale`, `offset`, `measurement`, `tags` (`a=b,c=d`), `schreiben` (`immer`/`aenderung`, leer = wie Verbindung), `totzone`, `spaetestens_s` und dahinter die Parameter des Verbindungstyps (z. B. `address`, `datatype`). So lassen sich auch Variablen von einer Verbindung auf eine andere kopieren.
 
 ## Verlauf (Datenbank-Viewer)
 
-Reiter **Verlauf**: Datenbank wählen, links bis zu 8 Variablen anhaken, Zeitraum wählen (1 h … 1 Jahr). Die Werte werden direkt aus InfluxDB, MSSQL, MariaDB oder PostgreSQL gelesen und auf ca. 1 Punkt pro Bildschirmpixel gemittelt, damit auch ein Jahr flott lädt. Im Diagramm Bereich aufziehen = Zoom, Doppelklick = zurück; Werte beim Überfahren in der Legende; *CSV* exportiert die angezeigten Daten. Standardmäßig bekommt jede Variable ein eigenes Diagramm (unterschiedliche Einheiten), abschaltbar.
+Reiter **Verlauf**: Datenbank wählen, links bis zu 8 Variablen anhaken, Zeitraum wählen (1 h … 1 Jahr). Die Werte werden direkt aus InfluxDB, MSSQL, MariaDB oder PostgreSQL gelesen und auf ca. 1 Punkt pro Bildschirmpixel gemittelt, damit auch ein Jahr flott lädt. Im Diagramm Bereich aufziehen = Zoom, Doppelklick = zurück; beim Überfahren der Kurve zeigt ein Feld neben dem Mauszeiger Zeit und Wert (zusätzlich in der Legende); *CSV* exportiert die angezeigten Daten. Standardmäßig bekommt jede Variable ein eigenes Diagramm (unterschiedliche Einheiten), abschaltbar.
 
 ## Benachrichtigung
 
@@ -139,6 +141,11 @@ Bei Modbus TCP und Modbus RTU kann in der Verbindung eine **Gerätevorlage** gew
 | SolarEdge / SunSpec Int+SF | 1 | Für SolarEdge und andere SunSpec-Geräte mit Ganzzahl + Skalierungsfaktor (Modell 101–103). |
 | Eastron SDM630/SDM120/SDM72 | 1 | Stromzähler, meist am RS485-Bus. |
 | KEBA P30 x-Serie / P40 | 255 | Wallbox, siehe Abschnitt KEBA. |
+| Alfen Eve | 1 | Wallbox. In ACE Service Installer „Active Load Balancing → Modbus TCP“ aktivieren. Ladestatus als Text (z. B. `C2` = lädt). |
+| Phoenix Contact / Wallbe | 255 | Wallbox-Controller EV-CC/EM-CP-PP-ETH (auch Wallbe Eco/Pro). Modbus per DIP-Schalter bzw. Weboberfläche aktivieren. |
+| Webasto Unite / Vestel EVC04 | 255 | Modbus in der Weboberfläche (Load Management → Modbus TCP) aktivieren. |
+| Webasto Next | 255 | Modbus in der App/Weboberfläche aktivieren. |
+| Mennekes AMTRON Compact 2.0s | 50 | Modbus TCP in der Weboberfläche aktivieren. |
 
 Eigene Variablen können zwei neue Felder nutzen: **Skalierungsregister (SunSpec)** – Wert = Rohwert × 10^SF – und **Ungültiger Rohwert** (z. B. `0x8000`), der dann nicht geschrieben wird.
 
@@ -176,6 +183,13 @@ Zwei Wege, je nach Geschmack auch beide gleichzeitig:
 * **KEBA Wallbox (UDP)** für P20/P30 c- und x-Serie: IP eintragen. Bei der c-Serie muss DIP-Schalter **DSW1.3 auf ON** stehen. Werte: Ladeleistung `P`, Energie der Ladung `E pres`, Zählerstand `E total` (kWh), Ströme, Spannungen, Ladezustand.
 * Die KEBA antwortet immer an **UDP-Port 7090** – der Collector muss diesen Port empfangen können. Unter Docker/Unraid also Netzwerktyp *Host* verwenden oder `7090/udp` freigeben. Läuft auf demselben Rechner schon **evcc** mit der KEBA, ist der Port belegt: dann die Werte einfach über die **evcc**-Verbindung lesen.
 * **P30 x-Serie (ab Software 1.11) und P40:** alternativ über **Modbus TCP** mit der Vorlage *KEBA P30 x-Serie / P40* (Modbus in der Weboberfläche der Wallbox aktivieren). UDP und Modbus nicht gleichzeitig verwenden. Die KEBA liefert nur einen Wert pro Anfrage – der Collector erkennt das und fragt automatisch einzeln ab.
+
+## Weitere Wallboxen
+
+* **go-e Charger** (Typ *go-e Charger*): IP eintragen und in der go-e-App unter *Internet → Erweiterte Einstellungen* die **lokale HTTP-API v2** aktivieren (ältere Geräte: API v1, wird automatisch erkannt). Werte: Ladeleistung gesamt und je Phase, Ströme, Spannungen, Energie der Ladung, Zählerstand, Status.
+* **openWB:** liest man am einfachsten über **MQTT** (Broker = IP der openWB, Port 1883). openWB 2.x: z. B. `openWB/chargepoint/<Nr>/get/power` (W), `openWB/chargepoint/<Nr>/get/imported` (Wh); openWB 1.9: `openWB/lp/1/W`, `openWB/lp/1/kWhCounter`.
+* **ABL eMH** spricht Modbus ASCII über RS485, das wird nicht direkt unterstützt. Wer die ABL mit **evcc** steuert, liest die Werte über die evcc-Verbindung. Das gilt genauso für alle anderen Wallboxen, die evcc kennt.
+* **Easee** hat nur eine Cloud-API und ist deshalb nicht eingebaut.
 
 ## evcc
 

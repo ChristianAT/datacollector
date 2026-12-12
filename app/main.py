@@ -27,7 +27,7 @@ logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("datacollector")
 STATIC = os.path.join(os.path.dirname(__file__), "static")
-VERSION = "0.14.0"
+VERSION = "0.15.0"
 
 
 @asynccontextmanager
@@ -217,6 +217,51 @@ def delete_conn(cid: int):
     manager.stop(cid)
     store.delete_connection(cid)
     return {"ok": True}
+
+
+class ConnBulk(BaseModel):
+    ids: list[int]
+    action: str = "update"           # update | start | stop | delete
+    set: dict[str, Any] = {}         # interval_s, targets, tags (+tags_merge), measurement, write_patch
+
+
+@app.post("/api/connections/bulk-update")
+def bulk_update_conns(b: ConnBulk):
+    known = {c["id"]: c for c in store.list_connections()}
+    ids = [i for i in b.ids if i in known]
+    for cid in ids:
+        c = known[cid]
+        if b.action == "delete":
+            manager.stop(cid)
+            store.delete_connection(cid)
+        elif b.action == "start":
+            store.update_connection(cid, {"enabled": True})
+            manager.start(cid)
+        elif b.action == "stop":
+            store.update_connection(cid, {"enabled": False})
+            manager.stop(cid)
+        else:
+            s_, data = b.set, {}
+            if s_.get("interval_s") not in (None, ""):
+                data["interval_s"] = max(0.1, float(s_["interval_s"]))
+            if "targets" in s_:
+                data["targets"] = [int(x) for x in s_["targets"] or []]
+            if "measurement" in s_:
+                data["measurement"] = s_["measurement"] or ""
+            if "tags" in s_:
+                data["tags"] = {**(c.get("tags") or {}), **(s_["tags"] or {})} if s_.get("tags_merge") else (s_["tags"] or {})
+            if s_.get("write_patch"):
+                w = dict(c.get("write") or {})
+                for k, x in s_["write_patch"].items():
+                    if x is None:
+                        w.pop(k, None)
+                    else:
+                        w[k] = x
+                data["write"] = w
+            if data:
+                store.update_connection(cid, data)
+                manager.restart_if_running(cid)
+    return {"changed": len(ids)}
 
 
 @app.post("/api/connections/{cid}/start")

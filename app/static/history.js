@@ -131,6 +131,7 @@
                             stroke: COLOR[s.k], width: 2, spanGaps: false, points: {show: false},
                             value: (u, v) => fmtNum(v)})),
         ],
+        plugins: [tooltip(sel)],
         hooks: {setSelect: [u => {
           if (u.select.width > 5) {
             const a = u.posToVal(u.select.left, "x"), b = u.posToVal(u.select.left + u.select.width, "x");
@@ -142,6 +143,38 @@
       p.over.ondblclick = () => { ZOOM = null; refresh(); };
       PLOTS.push(p);
     });
+  }
+
+  // Tooltip beim Überfahren: Zeit + Wert je Serie, folgt dem Cursor
+  function tooltip(sel) {
+    let tt;
+    return {hooks: {
+      init: u => {
+        tt = document.createElement("div");
+        tt.className = "h-tt";
+        tt.style.display = "none";
+        u.over.append(tt);
+        u.over.addEventListener("mouseleave", () => tt.style.display = "none");
+        u.over.addEventListener("mouseenter", () => tt.style.display = "");
+      },
+      setCursor: u => {
+        const i = u.cursor.idx, l = u.cursor.left;
+        if (i == null || l == null || l < 0) { tt.style.display = "none"; return; }
+        const t = u.data[0][i];
+        let rows = "";
+        sel.forEach((s, j) => {
+          const v = u.data[j + 1][i];
+          if (!u.series[j + 1].show) return;
+          rows += `<div class="r"><span class="sw" style="background:${COLOR[s.k]}"></span><span class="n">${esc(s.f)}</span><b>${fmtNum(v)}</b></div>`;
+        });
+        tt.innerHTML = `<div class="t">${new Date(t * 1000).toLocaleString("de-AT")}</div>` + rows;
+        tt.style.display = "";
+        const w = tt.offsetWidth, h = tt.offsetHeight, W = u.over.clientWidth;
+        const x = l + 14 + w > W ? l - w - 14 : l + 14;
+        const y = Math.max(0, Math.min(u.cursor.top - h / 2, u.over.clientHeight - h));
+        tt.style.transform = `translate(${x}px,${y}px)`;
+      },
+    }};
   }
 
   $("#hCsv").onclick = () => {
