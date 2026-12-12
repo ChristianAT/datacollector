@@ -140,3 +140,17 @@ Image neu bauen, fertig – Formulare in der WebUI entstehen automatisch aus `co
 * [paho-mqtt](https://pypi.org/project/paho-mqtt/) 2.1 (MQTT)
 * [pymssql](https://pypi.org/project/pymssql/), [PyMySQL](https://pypi.org/project/PyMySQL/), [psycopg 3](https://pypi.org/project/psycopg/) (SQL)
 * [influxdb-client](https://pypi.org/project/influxdb-client/) (InfluxDB 2.x; 1.8 über Kompatibilitäts-API)
+
+## Windows-11-Programm (ohne Docker)
+
+`Datencollector.exe` ist dasselbe Programm als eigenes Windows-Fenster – kein Browser, kein Docker.
+
+* **Download:** auf GitHub unter *Releases* (bzw. bei jedem Build unter *Actions → Windows-Programm bauen → Artifacts*).
+* Starten per Doppelklick. Die Oberfläche öffnet sich in einem eigenen Fenster (Edge WebView2, in Windows 11 enthalten).
+* **Fenster schließen = weiter im Infobereich** (Symbol rechts unten), das Sammeln läuft weiter. Beenden: Rechtsklick auf das Symbol → *Beenden*.
+* Tray-Menü: *Öffnen*, *Mit Windows starten* (Autostart, startet minimiert), *Datenordner öffnen*, *Beenden*.
+* Daten und Log: `%LOCALAPPDATA%\Datencollector` (`collector.db`, `datacollector.log`). Eine Konfiguration aus dem Docker-Container lässt sich über *Sicherung → Export/Import* übernehmen.
+* Der interne Server lauscht nur auf `127.0.0.1` und ist im Netzwerk nicht sichtbar.
+* Parameter: `--minimized` (im Tray starten), `--no-window` (nur Collector, z. B. als Dienst mit NSSM), `--data <Ordner>`, `--port <Nr>` (interner Port, Standard 8091).
+* Windows SmartScreen warnt beim ersten Start, weil die EXE nicht signiert ist: *Weitere Informationen → Trotzdem ausführen*.
+* Selbst bauen: Python 3.12 installieren, dann `powershell -ExecutionPolicy Bypass -File windows\build.ps1`.

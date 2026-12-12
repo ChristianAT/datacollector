@@ -1,0 +1,15 @@
+# Lokaler Build unter Windows (Python 3.12 installiert):
+#   powershell -ExecutionPolicy Bypass -File windows\build.ps1
+$ErrorActionPreference = "Stop"
+Set-Location (Split-Path $PSScriptRoot -Parent)
+python -m pip install -r windows\requirements-windows.txt
+python windows\make_icon.py
+python -m PyInstaller --noconfirm --clean --onefile --windowed --name Datencollector `
+  --icon windows\datacollector.ico `
+  --add-data "app\static;app\static" `
+  --collect-submodules app --collect-submodules uvicorn --collect-submodules s7commplus `
+  --collect-submodules pymodbus --collect-submodules paho --collect-submodules influxdb_client `
+  --collect-submodules psycopg --collect-submodules psycopg_binary --hidden-import pymssql._pymssql `
+  --hidden-import pystray._win32 `
+  windows\launcher.py
+Write-Host "Fertig: dist\Datencollector.exe"

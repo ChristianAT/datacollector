@@ -1,3 +1,9 @@
 __pycache__/
 data/
 *.tar
+
+# Windows-Build
+build/
+dist/
+*.spec
+windows/datacollector.ico
