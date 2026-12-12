@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1f5f8b"/>
+      <stop offset="1" stop-color="#0f2f4a"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="48" fill="url(#bg)"/>
+  <!-- Datenbank -->
+  <g fill="none" stroke="#ffffff" stroke-width="10" stroke-linejoin="round">
+    <ellipse cx="150" cy="96" rx="58" ry="20"/>
+    <path d="M92 96v84c0 11 26 20 58 20s58-9 58-20V96"/>
+    <path d="M92 138c0 11 26 20 58 20s58-9 58-20"/>
+  </g>
+  <!-- Eingehende Messwerte -->
+  <g fill="none" stroke="#f5a623" stroke-width="10" stroke-linecap="round" stroke-linejoin="round">
+    <polyline points="30,170 48,150 62,160 80,128"/>
+  </g>
+  <g fill="#f5a623">
+    <circle cx="36" cy="92" r="9"/>
+    <circle cx="60" cy="92" r="9"/>
+    <circle cx="36" cy="116" r="9"/>
+  </g>
+  <path d="M70 104h14" stroke="#f5a623" stroke-width="10" stroke-linecap="round"/>
+</svg>

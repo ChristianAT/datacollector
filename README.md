@@ -23,7 +23,10 @@ Alles wird über die Weboberfläche eingerichtet: Verbindung anlegen, Variablen 
 | `app/store.py` | Konfiguration in SQLite unter `/data/collector.db` |
 | `app/plugins/` | Verbindungstypen. Jede Datei = ein Typ, wird automatisch geladen |
 | `app/static/` | Weboberfläche |
-| `unraid/datacollector.xml` | Unraid-Vorlage |
+| `unraid/datacollector.xml` | Unraid-Vorlage (auch für Community Applications) |
+| `unraid/icon.png`, `unraid/icon.svg` | Programm-Icon |
+| `unraid/CA-EINREICHUNG.md` | Anleitung und Forum-Text für die Aufnahme in Community Applications |
+| `ca_profile.xml` | Repo-Profil für Unraid Community Applications |
 | `docker-compose.yml` | Beispiel für Docker Compose |
 | `build-on-unraid.sh` | Baut das Image direkt auf Unraid und installiert die Vorlage |
 | `linux/install.sh` | Installation ohne Docker (Raspberry Pi, Debian, Ubuntu) |
@@ -33,13 +36,15 @@ Alles wird über die Weboberfläche eingerichtet: Verbindung anlegen, Variablen 
 
 Bei jedem Push auf `main` baut GitHub Actions das Image `ghcr.io/badfrog18/datacollector:latest`.
 
+Sobald der Datencollector in **Community Applications** aufgenommen ist, reicht dort die Suche nach „Datencollector“ und *Installieren*; dann entfällt Schritt 1. Stand der Aufnahme und Vorgehen: [unraid/CA-EINREICHUNG.md](unraid/CA-EINREICHUNG.md).
+
 1. Vorlage auf den Unraid-Server holen (Terminal):
    ```
    mkdir -p /boot/config/plugins/dockerMan/templates-user
    wget -O /boot/config/plugins/dockerMan/templates-user/my-Datencollector.xml \
      https://raw.githubusercontent.com/badfrog18/datacollector/main/unraid/datacollector.xml
    ```
-2. Unraid: **Docker → Container hinzufügen → Vorlage „Datencollector“**. Port (Standard 8090) setzen, anwenden. Das Feld *WebUI Passwort* der Vorlage ist nur noch ein Notfall-Zugang und kann leer bleiben.
+2. Unraid: **Docker → Container hinzufügen → Vorlage „Datencollector“**. Port (Standard 8090) setzen, anwenden. Das Feld *Emergency admin password* (erweiterte Ansicht) ist nur ein Notfall-Zugang und bleibt am besten leer. Die Vorlage ist für Community Applications englisch beschriftet; die Weboberfläche bleibt deutsch.
 3. WebUI öffnen: `http://<unraid-ip>:8090`. Beim ersten Start fragt sie nach dem **Einrichtungscode**: Er steht im Container-Log (Docker → Datencollector → *Logs*, Zeile „ERSTEINRICHTUNG“) und in `/mnt/user/appdata/datacollector/EINRICHTUNGSCODE.txt`. Code eingeben und den ersten Admin anlegen.
 
 **Update:** In Unraid im Docker-Reiter „Nach Updates suchen“ und beim Container „Update anwenden“ klicken (oder „Aktualisierung erzwingen“). Danach die Weboberfläche mit Strg+F5 neu laden. Die Konfiguration bleibt in `/mnt/user/appdata/datacollector`. Die laufende Version steht unter `http://<unraid-ip>:8090/api/status`.

@@ -4,19 +4,39 @@
   <Repository>ghcr.io/badfrog18/datacollector:latest</Repository>
   <Registry>https://github.com/badfrog18/datacollector/pkgs/container/datacollector</Registry>
   <Network>bridge</Network>
+  <MyIP/>
   <Shell>sh</Shell>
   <Privileged>false</Privileged>
-  <Overview>Plugin-basierter Datencollector mit WebUI: Siemens S7, Modbus TCP/RTU, MQTT, OPC UA, SNMP, Fronius, KEBA, go-e, evcc, Shelly, Tasmota, Home Assistant, IP-Symcon, Stromzähler-Lesekopf u. v. m. Schreibt nach InfluxDB, MSSQL, MariaDB oder PostgreSQL. Verlauf, Benutzerverwaltung mit Rollen und Active-Directory-Anmeldung.</Overview>
-  <Category>Tools: HomeAutomation:</Category>
+  <Support>https://github.com/badfrog18/datacollector/issues</Support>
+  <Project>https://github.com/badfrog18/datacollector</Project>
+  <ReadMe>https://github.com/badfrog18/datacollector#readme</ReadMe>
+  <Overview>Plugin based data collector with a web UI (German). Reads values from PLCs, energy and smart home devices and writes them to InfluxDB 2, Microsoft SQL Server, MariaDB/MySQL or PostgreSQL.[br][br]
+Sources: Siemens S7 (S7CommPlus and PUT/GET), Modbus TCP/RTU with templates for wallboxes, MQTT, OPC UA, KNX/IP (incl. ETS project import), SNMP, Fronius Solar API, KEBA, go-e, evcc, Shelly, Tasmota, Home Assistant, IP-Symcon, smart meter IR reader (SML/D0), AI-on-the-edge water meter, HTTP/JSON, SQL and more. Full list: GERAETE.md in the project.[br][br]
+Features: browse devices and pick variables, write only on change, disk buffer when the database is offline, history charts, user management with roles (admin, editor, viewer) and optional Active Directory/LDAP login, viewer page with preset charts, notifications via Apprise, optional HTTPS.[br][br]
+First start: open the web UI and enter the setup code from the container log (line ERSTEINRICHTUNG) or from EINRICHTUNGSCODE.txt in the appdata folder, then create the first admin. There is no default password.[br][br]
+Deutsch: Datencollector mit Weboberfläche. Liest SPS, Wechselrichter, Wallboxen, Zähler, KNX, SNMP u. v. m. und schreibt nach InfluxDB, MSSQL, MariaDB oder PostgreSQL. Beim ersten Start den Einrichtungscode aus dem Container-Log eingeben und den ersten Admin anlegen.</Overview>
+  <Category>HomeAutomation: Tools:Utilities Network:Other</Category>
   <WebUI>http://[IP]:[PORT:8080]/</WebUI>
-  <Icon>https://raw.githubusercontent.com/influxdata/ui/master/src/writeData/graphics/influxdb.svg</Icon>
-  <Config Name="WebUI-Port" Target="8080" Default="8090" Mode="tcp" Description="Port der Weboberfläche" Type="Port" Display="always" Required="true" Mask="false">8090</Config>
-  <Config Name="Daten" Target="/data" Default="/mnt/user/appdata/datacollector" Mode="rw" Description="Konfiguration (SQLite) und Zertifikate" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/datacollector</Config>
-  <Config Name="TZ" Target="TZ" Default="Europe/Vienna" Description="Zeitzone" Type="Variable" Display="advanced" Required="false" Mask="false">Europe/Vienna</Config>
-  <Config Name="WebUI Benutzer" Target="WEBUI_USER" Default="admin" Description="Notfall-Admin (Benutzer werden in der WebUI unter Benutzer verwaltet)" Type="Variable" Display="always" Required="false" Mask="false">admin</Config>
-  <Config Name="WebUI Passwort" Target="WEBUI_PASSWORD" Default="" Description="Notfall-Passwort, leer = aus. Normale Benutzer im Reiter Benutzer anlegen." Type="Variable" Display="always" Required="false" Mask="true"></Config>
-  <Config Name="HTTPS" Target="HTTPS" Default="0" Description="1 = HTTPS mit selbstsigniertem Zertifikat (in appdata/tls). Dann https://IP:Port aufrufen." Type="Variable" Display="always" Required="false" Mask="false">0</Config>
-  <Config Name="PUID" Target="PUID" Default="99" Description="Benutzer-ID, unter der der Collector läuft (Unraid nobody)" Type="Variable" Display="advanced" Required="false" Mask="false">99</Config>
-  <Config Name="PGID" Target="PGID" Default="100" Description="Gruppen-ID (Unraid users)" Type="Variable" Display="advanced" Required="false" Mask="false">100</Config>
-  <Config Name="Log-Level" Target="LOG_LEVEL" Default="INFO" Description="DEBUG, INFO, WARNING" Type="Variable" Display="advanced" Required="false" Mask="false">INFO</Config>
+  <TemplateURL>https://raw.githubusercontent.com/badfrog18/datacollector/main/unraid/datacollector.xml</TemplateURL>
+  <Icon>https://raw.githubusercontent.com/badfrog18/datacollector/main/unraid/icon.png</Icon>
+  <Requires>A database to write to: InfluxDB 2 (for example the InfluxDB app from Community Applications), Microsoft SQL Server, MariaDB/MySQL or PostgreSQL. The connection is set up in the web UI under Ziele (targets).
+KEBA wallboxes answer on UDP port 7090: use network type Host or add port 7090/udp. USB IR readers or RS485 adapters must be passed through as a Device (/dev/serial/by-id/...).</Requires>
+  <ExtraParams/>
+  <PostArgs/>
+  <DonateText/>
+  <DonateLink/>
+  <Config Name="WebUI port" Target="8080" Default="8090" Mode="tcp" Description="Port of the web UI (Weboberfläche). With HTTPS=1 open https://[IP]:port." Type="Port" Display="always" Required="true" Mask="false">8090</Config>
+  <Config Name="Appdata" Target="/data" Default="/mnt/user/appdata/datacollector" Mode="rw" Description="Configuration (SQLite), users, disk buffer (up to 3 GB by default), TLS certificates and the setup code file." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/datacollector</Config>
+  <Config Name="TZ" Target="TZ" Default="Europe/Berlin" Description="Time zone, e.g. Europe/Berlin or Europe/Vienna." Type="Variable" Display="always" Required="false" Mask="false">Europe/Berlin</Config>
+  <Config Name="HTTPS" Target="HTTPS" Default="0" Description="1 = HTTPS with a self signed certificate (created in appdata/tls, fingerprint in the log). 0 = HTTP. For access from the internet use a reverse proxy." Type="Variable" Display="always" Required="false" Mask="false">0</Config>
+  <Config Name="Emergency admin user" Target="WEBUI_USER" Default="admin" Description="Optional emergency admin that always works, e.g. when AD/LDAP is down. Only active if a password is set below. Normal users are managed in the web UI (Benutzer)." Type="Variable" Display="advanced" Required="false" Mask="false">admin</Config>
+  <Config Name="Emergency admin password" Target="WEBUI_PASSWORD" Default="" Description="Leave empty (recommended) = emergency access off. If set, use a long password." Type="Variable" Display="advanced" Required="false" Mask="true"></Config>
+  <Config Name="Update check" Target="UPDATE_CHECK" Default="1" Description="1 = show a notice in the web UI when a new version is on GitHub (checked every 12 h, no data is sent). 0 = off. Updating itself is done by Unraid (Check for Updates)." Type="Variable" Display="advanced" Required="false" Mask="false">1</Config>
+  <Config Name="Session hours" Target="SESSION_HOURS" Default="12" Description="How long a login stays valid, in hours." Type="Variable" Display="advanced" Required="false" Mask="false">12</Config>
+  <Config Name="Buffer size (MB)" Target="BUFFER_MAX_MB" Default="" Description="Maximum size of the disk buffer used while a database is offline. Empty = 3072 MB or the value set in the web UI." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+  <Config Name="Allowed host names" Target="ALLOWED_HOSTS" Default="" Description="Optional, comma separated host names the web UI may be called with (protection against DNS rebinding), e.g. tower.local,192.168.1.10. Empty = all." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+  <Config Name="Trusted proxy IPs" Target="FORWARDED_ALLOW_IPS" Default="127.0.0.1" Description="IP of a reverse proxy whose X-Forwarded headers are trusted (e.g. SWAG or Nginx Proxy Manager)." Type="Variable" Display="advanced" Required="false" Mask="false">127.0.0.1</Config>
+  <Config Name="PUID" Target="PUID" Default="99" Description="User ID the collector runs as (Unraid: 99 = nobody). The container never runs as root." Type="Variable" Display="advanced" Required="false" Mask="false">99</Config>
+  <Config Name="PGID" Target="PGID" Default="100" Description="Group ID (Unraid: 100 = users)." Type="Variable" Display="advanced" Required="false" Mask="false">100</Config>
+  <Config Name="Log level" Target="LOG_LEVEL" Default="INFO" Description="DEBUG, INFO or WARNING." Type="Variable" Display="advanced" Required="false" Mask="false">INFO</Config>
 </Container>
