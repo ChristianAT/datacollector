@@ -19,6 +19,7 @@ $$(".tab").forEach(b => b.onclick = () => {
   $$(".view").forEach(v => v.classList.toggle("hidden", v.id !== "view-" + b.dataset.view));
   if (b.dataset.view === "targets") loadTargets();
   if (b.dataset.view === "notify") loadNotify();
+  if (b.dataset.view === "history" && window.loadHistory) loadHistory();
 });
 
 // ---------- Formularfelder aus Plugin-Schema ----------

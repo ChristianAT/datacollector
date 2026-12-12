@@ -34,3 +34,13 @@ textarea{font:12px ui-monospace,monospace;padding:6px 8px;border:1px solid var(-
 #dlgForm label:has(textarea){grid-column:1/-1}
 .lbl{font-size:13px;color:var(--muted);display:block;margin-bottom:3px}
 .row label.inline{margin:0 12px 4px 0;gap:5px;color:var(--fg)}
+
+.hvars{max-height:calc(100vh - 230px);overflow:auto;margin-top:8px}
+.hvars h3{font-size:12px;color:var(--muted);margin:10px 0 4px;font-weight:600}
+.hvars label{flex-direction:row;gap:6px;margin:0 0 3px;color:var(--fg);align-items:center}
+.hvars .sw{width:10px;height:10px;border-radius:2px;flex:none}
+#hRanges button.sel{background:var(--acc);border-color:var(--acc);color:#fff}
+#hFilter{width:100%;margin-top:4px}
+.chart-card h3{font-size:13px;margin:0 0 6px;font-weight:600}
+.uplot,.u-legend{font-family:inherit;color:var(--fg)}
+.u-legend .u-value{font-variant-numeric:tabular-nums}

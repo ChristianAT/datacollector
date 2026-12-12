@@ -24,7 +24,7 @@ logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("datacollector")
 STATIC = os.path.join(os.path.dirname(__file__), "static")
-VERSION = "0.8.0"
+VERSION = "0.9.0"
 
 
 @asynccontextmanager
@@ -371,6 +371,50 @@ async def test_target(t: TargetIn, id: int | None = None):
         return {"ok": False, "error": f"{type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}"[:600]}
     finally:
         tgt.close()
+
+
+# ---------- Verlauf (Datenbank-Viewer) ----------
+@app.get("/api/history/series")
+def history_series():
+    """Auswählbare Variablen je Verbindung (aus der Konfiguration)."""
+    out = []
+    for c in store.list_connections():
+        out.append({"connection": c["name"], "measurement": c.get("measurement") or c["name"],
+                    "targets": c.get("targets") or [],
+                    "variables": [{"name": v["name"], "measurement": v.get("measurement") or c.get("measurement") or c["name"]}
+                                  for v in store.list_variables(c["id"])]})
+    return {"connections": out,
+            "targets": [{"id": t["id"], "name": t["name"], "type": t["type"]} for t in store.list_targets()
+                        if TARGET_TYPES.get(t["type"]) and TARGET_TYPES[t["type"]].supports_history]}
+
+
+class HistoryQuery(BaseModel):
+    target: int
+    connection: str
+    measurement: str
+    fields: list[str]
+    start: float          # Unix-Sekunden
+    end: float
+    points: int = PField(800, ge=50, le=5000)
+
+
+@app.post("/api/history")
+async def history(q: HistoryQuery):
+    t = store.get_target(q.target)
+    if not t:
+        raise HTTPException(404, "Datenbank nicht gefunden")
+    if not q.fields:
+        return {"series": {}}
+    span = max(1.0, q.end - q.start)
+    bucket = max(1, int(span / q.points))
+    tgt = TARGET_TYPES[t["type"]](t["params"])
+    try:
+        data = await run_in_threadpool(tgt.history, q.measurement, q.connection, q.fields, q.start, q.end, bucket)
+    except Exception as e:
+        raise HTTPException(400, f"{type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}"[:500])
+    finally:
+        tgt.close()
+    return {"series": data, "bucket_s": bucket}
 
 
 # ---------- Benachrichtigung ----------

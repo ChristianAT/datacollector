@@ -151,6 +151,10 @@ Image neu bauen, fertig – Formulare in der WebUI entstehen automatisch aus `co
 * [pymssql](https://pypi.org/project/pymssql/), [PyMySQL](https://pypi.org/project/PyMySQL/), [psycopg 3](https://pypi.org/project/psycopg/) (SQL)
 * [influxdb-client](https://pypi.org/project/influxdb-client/) (InfluxDB 2.x; 1.8 über Kompatibilitäts-API)
 
+## Verlauf (Datenbank-Viewer)
+
+Reiter **Verlauf**: Datenbank wählen, links bis zu 8 Variablen anhaken, Zeitraum wählen (1 h … 1 Jahr). Die Werte werden direkt aus InfluxDB, MSSQL, MariaDB oder PostgreSQL gelesen und auf ca. 1 Punkt pro Bildschirmpixel gemittelt, damit auch ein Jahr flott lädt. Im Diagramm Bereich aufziehen = Zoom, Doppelklick = zurück; Werte beim Überfahren in der Legende; *CSV* exportiert die angezeigten Daten. Standardmäßig bekommt jede Variable ein eigenes Diagramm (unterschiedliche Einheiten), abschaltbar.
+
 ## Benachrichtigung
 
 Reiter **Benachrichtigung**: Kanäle anlegen (E-Mail/SMTP, Pushover, Telegram, ntfy, Gotify, Discord oder eine beliebige [Apprise-URL](https://github.com/caronc/apprise/wiki)) und mit *Testen* prüfen.

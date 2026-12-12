@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Datencollector</title>
+<link rel="stylesheet" href="/static/uPlot.min.css">
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
@@ -12,6 +13,7 @@
   <nav>
     <button data-view="conns" class="tab active">Verbindungen</button>
     <button data-view="targets" class="tab">Datenbanken</button>
+    <button data-view="history" class="tab">Verlauf</button>
     <button data-view="notify" class="tab">Benachrichtigung</button>
     <button data-view="backup" class="tab">Sicherung</button>
   </nav>
@@ -36,6 +38,32 @@
     </aside>
     <div id="targetDetail" class="detail"><p class="muted">In welche Datenbanken geschrieben wird, legst du hier an.
       Pro Verbindung wählst du dann unter „Einstellungen → Schreiben nach“ aus, welche davon sie benutzt.</p></div>
+  </section>
+
+  <!-- Verlauf -->
+  <section id="view-history" class="view hidden">
+    <aside>
+      <label>Datenbank<select id="hTarget"></select></label>
+      <input id="hFilter" placeholder="Variablen filtern …">
+      <div id="hVars" class="hvars"></div>
+    </aside>
+    <div class="detail">
+      <div class="card">
+        <div class="row space">
+          <div class="row" id="hRanges">
+            <button data-r="3600">1 h</button><button data-r="21600">6 h</button><button data-r="86400" class="sel">24 h</button>
+            <button data-r="604800">7 Tage</button><button data-r="2592000">30 Tage</button><button data-r="31536000">1 Jahr</button>
+          </div>
+          <div class="row">
+            <label class="inline"><input type="checkbox" id="hSplit" checked> Jede Variable eigenes Diagramm</label>
+            <label class="inline"><input type="checkbox" id="hAuto"> Auto-Aktualisierung</label>
+            <button id="hCsv">CSV</button>
+          </div>
+        </div>
+        <p class="help" id="hInfo">Links Variablen anhaken. Im Diagramm: Bereich mit der Maus aufziehen = hineinzoomen, Doppelklick = zurück.</p>
+      </div>
+      <div id="hCharts"></div>
+    </div>
   </section>
 
   <!-- Benachrichtigung -->
@@ -112,6 +140,8 @@
   <form method="dialog" id="dlgForm" class="grid"></form>
 </dialog>
 
+<script src="/static/uPlot.iife.min.js"></script>
 <script src="/static/app.js"></script>
+<script src="/static/history.js"></script>
 </body>
 </html>

@@ -55,6 +55,14 @@ class Target:
     def close(self):
         pass
 
+    #: kann Verlauf für den Viewer liefern?
+    supports_history = False
+
+    def history(self, measurement: str, connection: str, fields: list[str], start: float, end: float,
+                bucket_s: int) -> dict[str, list[list]]:
+        """-> {feld: [[ts_ms, mittelwert], ...]}"""
+        raise NotImplementedError
+
     @classmethod
     def describe(cls):
         return {"type_id": cls.type_id, "label": cls.label, "description": cls.description,
@@ -101,6 +109,31 @@ class InfluxTarget(Target):
             if e.status in (400, 422):
                 raise DataRejected(f"({e.status}) {_api_msg(e)}")
             raise RuntimeError(f"({e.status}) {_api_msg(e)}")
+
+    supports_history = True
+
+    def history(self, measurement, connection, fields, start, end, bucket_s):
+        def fs(x):
+            return '"' + str(x).replace("\\", "\\\\").replace('"', '\\"') + '"'
+        flt = " or ".join(f"r._field == {fs(f)}" for f in fields)
+        q = f"""
+from(bucket: {fs(self.params['bucket'].strip())})
+  |> range(start: {int(start)}, stop: {int(end) + 1})
+  |> filter(fn: (r) => r._measurement == {fs(measurement)} and r.connection == {fs(connection)})
+  |> filter(fn: (r) => {flt})
+  |> filter(fn: (r) => types.isType(v: r._value, type: "float") or types.isType(v: r._value, type: "int") or types.isType(v: r._value, type: "bool"))
+  |> map(fn: (r) => ({{r with _value: float(v: r._value)}}))
+  |> aggregateWindow(every: {max(1, int(bucket_s))}s, fn: mean, createEmpty: false)
+  |> keep(columns: ["_time", "_field", "_value"])"""
+        q = 'import "types"\n' + q
+        out = {f: [] for f in fields}
+        with self._client() as c:
+            for table in c.query_api().query(q, org=(self.params.get("org") or "").strip()):
+                for rec in table.records:
+                    out.setdefault(rec.get_field(), []).append([int(rec.get_time().timestamp() * 1000), rec.get_value()])
+        for v in out.values():
+            v.sort()
+        return out
 
     def test(self):
         from influxdb_client import Point, WritePrecision
@@ -245,6 +278,38 @@ class SqlTarget(Target):
             self.close()  # beim nächsten Versuch neu verbinden
             raise
 
+    supports_history = True
+    #: SQL-Ausdruck: Sekunden seit 1970 (UTC) der Spalte zeit
+    epoch_sql = ""
+
+    def _hist_params(self, start, end):
+        return (self._ts(start * 1000), self._ts(end * 1000))
+
+    def history(self, measurement, connection, fields, start, end, bucket_s):
+        b = max(1, int(bucket_s))
+        ph = self.paramstyle
+        fl = ",".join([ph] * len(fields))
+        bucket = f"FLOOR({self.epoch_sql} / {b}) * {b}"
+        sql = (f"SELECT feld, {bucket} AS t, AVG(wert_num) FROM {self.table} "
+               f"WHERE verbindung = {ph} AND feld IN ({fl}) AND zeit >= {ph} AND zeit <= {ph} AND wert_num IS NOT NULL "
+               f"GROUP BY feld, {bucket} ORDER BY 2")
+        t0, t1 = self._hist_params(start, end)
+        out = {f: [] for f in fields}
+        c = self._conn()
+        cur = c.cursor()
+        try:
+            self._prepare_session(cur)
+            cur.execute(sql, (connection, *fields, t0, t1))
+            for feld, t, avg in cur.fetchall():
+                out.setdefault(feld, []).append([int(float(t)) * 1000, float(avg)])
+        finally:
+            cur.close()
+            c.rollback()
+        return out
+
+    def _prepare_session(self, cur):
+        pass
+
     def test(self):
         self.close()
         c = self._conn()
@@ -284,6 +349,8 @@ class MssqlTarget(SqlTarget):
             kw["port"] = str(int(p.get("port") or 1433))
         return pymssql.connect(**kw)
 
+    epoch_sql = "CAST(DATEDIFF_BIG(SECOND, '1970-01-01', zeit) AS FLOAT)"
+
     def _create_sql(self):
         t = self.table
         return [f"""IF OBJECT_ID(N'{t}', N'U') IS NULL BEGIN
@@ -312,6 +379,11 @@ class MariaDbTarget(SqlTarget):
         return pymysql.connect(host=p["host"], port=int(p.get("port") or 3306), user=p["user"],
                                password=p.get("password") or "", database=p["database"], connect_timeout=10,
                                read_timeout=30, write_timeout=30, autocommit=False, charset="utf8mb4")
+
+    epoch_sql = "UNIX_TIMESTAMP(zeit)"
+
+    def _prepare_session(self, cur):
+        cur.execute("SET time_zone = '+00:00'")  # zeit ist UTC gespeichert
 
     def _create_sql(self):
         t = self.table
@@ -344,6 +416,8 @@ class PostgresTarget(SqlTarget):
 
     def _ts(self, ts_ms):
         return dt.datetime.fromtimestamp(ts_ms / 1000, tz=dt.timezone.utc)
+
+    epoch_sql = "EXTRACT(EPOCH FROM zeit)"
 
     def _create_sql(self):
         t = self.table
