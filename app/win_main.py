@@ -219,13 +219,28 @@ def main():
         except Exception as e:
             print("GUI-Import fehlgeschlagen:", e)
             ok_gui = False
+        drivers = {}
+        for mod in ("pymssql", "pymysql", "psycopg", "s7commplus", "s7", "pymodbus", "paho.mqtt.client", "influxdb_client"):
+            try:
+                __import__(mod)
+                drivers[mod] = "ok"
+            except Exception as e:
+                drivers[mod] = f"FEHLER {e}"
+        try:
+            import psycopg
+            drivers["psycopg-impl"] = psycopg.pq.__impl__
+        except Exception as e:
+            drivers["psycopg-impl"] = f"FEHLER {e}"
+        print("Treiber:", drivers)
+        logging.getLogger("selftest").info("Treiber: %s", drivers)
+        ok_drivers = all(v == "ok" for k, v in drivers.items() if k != "psycopg-impl") and drivers["psycopg-impl"] == "binary"
         print("Plugins:", plugins)
         print("Ziele:", ttypes)
         print("Oberflaeche:", ok_ui, "GUI-Module:", ok_gui)
         server.should_exit = True
         thread.join(10)
         need = {"s7plus", "s7putget", "modbus_tcp", "mqtt", "simulator", "mssql", "mariadb", "postgres"}
-        return 0 if need <= set(plugins) and len(ttypes) == 4 and ok_ui and ok_gui else 2
+        return 0 if need <= set(plugins) and len(ttypes) == 4 and ok_ui and ok_gui and ok_drivers else 2
 
     if args.no_window:
         try:

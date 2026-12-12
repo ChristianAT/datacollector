@@ -9,7 +9,7 @@ python -m PyInstaller --noconfirm --clean --onefile --windowed --name Datencolle
   --add-data "app\static;app\static" `
   --collect-submodules app --collect-submodules uvicorn --collect-submodules s7commplus `
   --collect-submodules pymodbus --collect-submodules paho --collect-submodules influxdb_client `
-  --collect-submodules psycopg --collect-submodules psycopg_binary --hidden-import pymssql._pymssql `
+  --collect-submodules psycopg --hidden-import psycopg_binary --hidden-import psycopg_binary._psycopg --hidden-import psycopg_binary.pq --collect-binaries psycopg_binary --hidden-import pymssql._pymssql `
   --hidden-import pystray._win32 `
   windows\launcher.py
 Write-Host "Fertig: dist\Datencollector.exe"
