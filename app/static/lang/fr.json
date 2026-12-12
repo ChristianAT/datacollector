@@ -884,6 +884,7 @@
  "{0} Fehler": "{0} en erreur",
  "{0} Gruppenadressen aus {1}. Gewünschte anhaken und übernehmen.": "{0} adresses de groupe depuis {1}. Cochez celles souhaitées et reprenez-les.",
  "{0} Punkte · Mittelwert je {1} · Bereich mit der Maus aufziehen = Zoom, Doppelklick = zurück": "{0} points · moyenne par {1} · tracer une zone à la souris = zoom, double-clic = retour",
+ "{0} Variable(n)": "{0} variable(s)",
  "{0} Variablen gefunden.": "{0} variables trouvées.",
  "{0} Variablen gemeinsam bearbeiten": "Modifier {0} variables ensemble",
  "{0} Variablen löschen?": "Supprimer {0} variables ?",

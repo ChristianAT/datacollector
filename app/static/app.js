@@ -500,7 +500,7 @@ function updateDetailStatus() {
   if (!st || !$(".state", box)) return;
   const [txt, cls] = stateBadge(st);
   const sb = $(".state", box); sb.className = "state badge " + cls;
-  sb.textContent = txt + (st.read_ms != null && st.running ? ` · ${st.read_ms} ms` : "");
+  sb.textContent = DCI18N.t(txt) + (st.read_ms != null && st.running ? ` · ${st.read_ms} ms` : "");
   // Warnung erklären: welche Variablen liefern einen Fehler und warum
   const c = CONNS.find(x => x.id === SEL);
   const bad = st.running && c ? c.variables.filter(v => v.enabled && st.values?.[v.id]?.error) : [];

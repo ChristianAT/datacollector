@@ -883,6 +883,7 @@
  "{0} Fehler": "{0} – chyba",
  "{0} Gruppenadressen aus {1}. Gewünschte anhaken und übernehmen.": "{0} skupinových adres z {1}. Zaškrtněte požadované a převezměte je.",
  "{0} Punkte · Mittelwert je {1} · Bereich mit der Maus aufziehen = Zoom, Doppelklick = zurück": "{0} bodů · průměr za {1} · tažením myší vyberte oblast = zoom, dvojklik = zpět",
+ "{0} Variable(n)": "Proměnné: {0}",
  "{0} Variablen gefunden.": "Nalezeno {0} proměnných.",
  "{0} Variablen gemeinsam bearbeiten": "Upravit hromadně {0} proměnných",
  "{0} Variablen löschen?": "Smazat {0} proměnných?",

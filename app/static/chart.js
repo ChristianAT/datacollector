@@ -100,11 +100,14 @@ window.DCChart = (() => {
         legend: {show: true, live: true},
         scales: {x: {time: true, min: o.start, max: o.end}},
         axes: [
-          {stroke: ink, grid: {stroke: grid, width: 1}, ticks: {stroke: grid}, space: 70,
-           values: (u, vals) => { const span = (u.scales.x.max - u.scales.x.min);
+          {stroke: ink, grid: {stroke: grid, width: 1}, ticks: {stroke: grid}, space: 80, size: 54,
+           // Datum und Uhrzeit zweizeilig, damit lange Formate (z. B. englisch mit AM/PM) nicht überlappen
+           values: (u, vals) => { const span = (u.scales.x.max - u.scales.x.min), L = DCI18N.locale();
              return vals.map(v => { const dt = new Date(v * 1000);
-               return span > 2 * 86400 ? dt.toLocaleDateString(DCI18N.locale(), {day: "2-digit", month: "2-digit"}) + (span < 10 * 86400 ? " " + dt.toLocaleTimeString(DCI18N.locale(), {hour: "2-digit", minute: "2-digit"}) : "")
-                                       : dt.toLocaleTimeString(DCI18N.locale(), {hour: "2-digit", minute: "2-digit"}); }); }},
+               const tm = dt.toLocaleTimeString(L, {hour: "2-digit", minute: "2-digit"});
+               if (span <= 2 * 86400) return tm;
+               const dd = dt.toLocaleDateString(L, {day: "2-digit", month: "2-digit"});
+               return span < 10 * 86400 ? dd + "\n" + tm : dd; }); }},
           {stroke: ink, grid: {stroke: grid, width: 1}, ticks: {stroke: grid}, size: 60, values: (u, vals) => vals.map(fmtNum)},
         ],
         series: [

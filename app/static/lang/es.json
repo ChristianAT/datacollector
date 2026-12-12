@@ -883,6 +883,7 @@
  "{0} Fehler": "{0} con error",
  "{0} Gruppenadressen aus {1}. Gewünschte anhaken und übernehmen.": "{0} direcciones de grupo de {1}. Marque las deseadas y añádalas.",
  "{0} Punkte · Mittelwert je {1} · Bereich mit der Maus aufziehen = Zoom, Doppelklick = zurück": "{0} puntos · media cada {1} · arrastrar un área con el ratón = zoom, doble clic = volver",
+ "{0} Variable(n)": "{0} variable(s)",
  "{0} Variablen gefunden.": "{0} variables encontradas.",
  "{0} Variablen gemeinsam bearbeiten": "Editar {0} variables en conjunto",
  "{0} Variablen löschen?": "¿Eliminar {0} variables?",

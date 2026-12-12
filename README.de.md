@@ -1,0 +1,452 @@
+# Datencollector
+
+🇬🇧 [English](README.md) · 🇩🇪 **Deutsch**
+
+Liest Werte aus Geräten und schreibt sie in eine oder mehrere Datenbanken. Läuft als Docker-Container (z. B. auf Unraid), als Windows-Programm oder direkt auf einem Raspberry Pi.
+
+* **Quellen (Verbindungen):** Siemens S7 (S7CommPlus), Siemens S7 (PUT/GET), Modbus TCP mit Gerätevorlagen (SMA, Fronius, SolarEdge/SunSpec, Eastron, Wallboxen KEBA, Alfen, Phoenix/Wallbe, Webasto, Mennekes), Modbus RTU (RS485), MQTT, OPC UA, SNMP, Fronius (Solar API), KEBA-Wallbox (UDP), go-e Charger, evcc, HTTP/REST (JSON), Shelly, Tasmota, Home Assistant, IP-Symcon, KNX (KNXnet/IP), Stromzähler-Lesekopf (SML/D0, USB/TCP/WLAN), Wasserzähler (AI-on-the-Edge), SQL-Abfragen (MSSQL/MariaDB/PostgreSQL), Simulator
+* **Geräteliste:** alle unterstützten Geräte mit Schnittstelle und Teststand stehen in [GERAETE.md](GERAETE.md).
+* **Ziele (Datenbanken):** InfluxDB 2.x, Microsoft SQL Server, MariaDB/MySQL, PostgreSQL – pro Verbindung auswählbar
+* **Verlauf und Benutzer:** Diagramme direkt aus der Datenbank, voreingestellte Ansichten für Betrachter im Browser, Benutzerverwaltung mit Rollen (Admin/Bearbeiter/Betrachter) und Anmeldung mit Active-Directory-Konto
+* **Sprachen:** Deutsch, English, Français, Italiano, Español, Nederlands, Polski, Čeština – pro Benutzer umschaltbar (siehe *Sprache*)
+
+Alles wird über die Weboberfläche eingerichtet: Verbindung anlegen, Variablen wählen, starten.
+
+![Verlauf](docs/img/history.png)
+
+## Inhalt
+
+| Pfad | Zweck |
+|---|---|
+| `app/main.py` | WebUI-Server und REST-API (FastAPI) |
+| `app/collector.py` | Ein Lese-Thread pro Verbindung, automatische Wiederverbindung |
+| `app/targets.py` | Schreibziele (InfluxDB, MSSQL, MariaDB, PostgreSQL), je Ziel eigener Schreib-Thread und Puffer |
+| `app/diskqueue.py` | Festplatten-Puffer bei Datenbank-Ausfall (`/data/puffer/`) |
+| `app/notify.py` | Benachrichtigungen bei Störungen |
+| `app/auth.py` | Benutzer, Rollen, Anmeldung (lokal und Active Directory/LDAP), Ansichten, Änderungsprotokoll |
+| `app/i18n.py` | Übersetzung für Benachrichtigungen und das Windows-Tray |
+| `app/static/i18n.js` | Sprachumschaltung der Weboberfläche |
+| `app/static/lang/` | Sprachdateien (`en.json`, `fr.json` …), eine Datei pro Sprache |
+| `tools/i18n_check.py` | Prüft die Sprachdateien (fehlende Texte, Platzhalter) |
+| `app/updates.py` | Update-Suche (alle Versionen) und Update mit einem Klick (Windows) |
+| `app/store.py` | Konfiguration in SQLite unter `/data/collector.db` |
+| `app/plugins/` | Verbindungstypen. Jede Datei = ein Typ, wird automatisch geladen |
+| `app/static/` | Weboberfläche |
+| `unraid/datacollector.xml` | Unraid-Vorlage (auch für Community Applications) |
+| `unraid/icon.png`, `unraid/icon.svg` | Programm-Icon |
+| `unraid/CA-EINREICHUNG.md` | Anleitung und Forum-Text für die Aufnahme in Community Applications |
+| `docs/img/` | Bildschirmfotos für die GitHub-Seite (Demo-Daten) |
+| `ca_profile.xml` | Repo-Profil für Unraid Community Applications |
+| `docker-compose.yml` | Beispiel für Docker Compose |
+| `build-on-unraid.sh` | Baut das Image direkt auf Unraid und installiert die Vorlage |
+| `linux/install.sh` | Installation ohne Docker (Raspberry Pi, Debian, Ubuntu) |
+| `windows/` | Windows-Programm (Start, Dienst, Build-Skript) |
+
+## Installation auf Unraid
+
+Bei jedem Push auf `main` baut GitHub Actions das Image `ghcr.io/badfrog18/datacollector:latest`.
+
+Sobald der Datencollector in **Community Applications** aufgenommen ist, reicht dort die Suche nach „Datencollector“ und *Installieren*; dann entfällt Schritt 1. Stand der Aufnahme und Vorgehen: [unraid/CA-EINREICHUNG.md](unraid/CA-EINREICHUNG.md).
+
+1. Vorlage auf den Unraid-Server holen (Terminal):
+   ```
+   mkdir -p /boot/config/plugins/dockerMan/templates-user
+   wget -O /boot/config/plugins/dockerMan/templates-user/my-Datencollector.xml \
+     https://raw.githubusercontent.com/badfrog18/datacollector/main/unraid/datacollector.xml
+   ```
+2. Unraid: **Docker → Container hinzufügen → Vorlage „Datencollector“**. Port (Standard 8090) setzen, anwenden. Das Feld *Emergency admin password* (erweiterte Ansicht) ist nur ein Notfall-Zugang und bleibt am besten leer. Die Vorlage ist für Community Applications englisch beschriftet; die Sprache der Weboberfläche ist oben rechts umschaltbar.
+3. WebUI öffnen: `http://<unraid-ip>:8090`. Beim ersten Start fragt sie nach dem **Einrichtungscode**: Er steht im Container-Log (Docker → Datencollector → *Logs*, Zeile „ERSTEINRICHTUNG“) und in `/mnt/user/appdata/datacollector/EINRICHTUNGSCODE.txt`. Code eingeben und den ersten Admin anlegen.
+
+**Update:** In Unraid im Docker-Reiter „Nach Updates suchen“ und beim Container „Update anwenden“ klicken (oder „Aktualisierung erzwingen“). Danach die Weboberfläche mit Strg+F5 neu laden. Die Konfiguration bleibt in `/mnt/user/appdata/datacollector`. Die laufende Version steht unter `http://<unraid-ip>:8090/api/status`.
+
+Ohne GitHub geht es weiterhin lokal: Ordner nach `/mnt/user/appdata/datacollector-src` kopieren und `bash build-on-unraid.sh` ausführen.
+
+## Einrichtung in der WebUI
+
+1. Reiter **Datenbanken → + Neue Datenbank**: Typ wählen (InfluxDB, MSSQL, MariaDB, PostgreSQL), Zugangsdaten eintragen → *Verbindung testen* → *Speichern*. Es können beliebig viele Datenbanken angelegt werden.
+   InfluxDB-Token unter *Load Data → API Tokens* anlegen (Schreibrecht auf den Bucket genügt).
+2. **+ Neue Verbindung** → Typ wählen (z. B. *Siemens S7 (S7CommPlus)*, *Fronius (Solar API)*, *Modbus TCP*), IP bzw. Zugangsdaten eintragen. Die Hinweise zu den einzelnen Typen stehen weiter unten.
+3. **Variablen suchen** liest die verfügbaren Werte aus dem Gerät (bei der SPS die Symboltabelle, bei Modbus die gewählte Gerätevorlage) – anhaken und übernehmen. Oder **+ Variable** und Adresse eintippen.
+4. In den Einstellungen der Verbindung unter **Schreiben nach** die Datenbanken anhaken. Nichts angehakt = in alle aktiven Datenbanken.
+5. **Test lesen** prüft alles einmal, ohne zu schreiben. Dann **Starten**.
+
+### Adressen (Siemens S7)
+
+* Symbolisch (nur S7CommPlus, auch optimierte DBs): `Datenbaustein.Variable`, z. B. `PV_Daten.Leistung`, `Motor.Status.Ein`. Structs/Arrays werden in einzelne Felder zerlegt.
+* Absolut (beide S7-Typen): `DB1.DBD0` (REAL), `DB1.DBW4` (INT), `DB1.DBX6.0` (BOOL), `DB1.DBB7`, `MW10`, `M0.1`, `E0.0`/`I0.0`, `A0.0`/`Q0.0`.
+  Datentyp `auto` errät aus der Adresse (DBD → REAL, DBW → INT). Für DINT/DWORD/UINT etc. Typ explizit wählen.
+  Absolute Adressen in DBs funktionieren nur bei **nicht optimierten** Bausteinen.
+
+### So landen die Daten in der Datenbank
+
+**InfluxDB:** Measurement = Verbindungsname (oder eigenes, pro Verbindung oder Variable), Tag `connection=<Verbindungsname>` + eigene Tags (z. B. `standort=keller`), Feld = Variablenname, Wert × Faktor + Offset. Alle Zahlen werden als Float geschrieben, damit es keine Feldtyp-Konflikte gibt (InfluxDB lehnt z. B. `21` nach `21.4` im selben Feld ab).
+
+**MSSQL / MariaDB / PostgreSQL:** In der Datenbank-Einstellung werden zwei Dinge gewählt:
+
+* **Tabellen:** *Eine Tabelle für alle Werte* (Name im Feld *Tabelle*, Standard `messwerte`) oder *Eigene Tabelle je Measurement*. Dann bestimmt das Feld **Measurement / Tabelle** der Verbindung oder einzelner Variablen, in welche Tabelle geschrieben wird, z. B. Verbindung „Fronius“ mit Measurement `pv` → Tabelle `pv`, Variable „Ladestrom“ mit Measurement `wallbox` → Tabelle `wallbox`. Optional mit Präfix (`dc_` → `dc_pv`). Namen werden für SQL vereinfacht: klein, Umlaute ausgeschrieben, Leer- und Sonderzeichen werden `_` („PV Anlage“ → `pv_anlage`).
+* **Format:** *Zeilen* (eine Zeile pro Wert, siehe unten) oder *Spalten* (eine Zeile pro Zeitpunkt, jede Variable eine eigene Spalte). Das Spaltenformat ist in Excel/Grafana oft übersichtlicher.
+
+**Fehlende Tabellen werden automatisch angelegt**, im Spaltenformat auch fehlende Spalten (`ALTER TABLE … ADD`), sobald eine neue Variable dazukommt. Bestehende Tabellen und Daten werden nie verändert oder gelöscht. Alte Einstellungen schreiben unverändert weiter in eine Tabelle im Zeilenformat.
+
+Zeilenformat:
+
+| Spalte | Inhalt |
+|---|---|
+| `id` | laufende Nummer |
+| `zeit` | Zeitstempel in **UTC** (Millisekunden) |
+| `measurement` | wie bei InfluxDB |
+| `verbindung` | Name der Verbindung |
+| `feld` | Variablenname (bei Structs/JSON z. B. `Motor.Status`) |
+| `wert_num` | Zahlenwert (bool als 0/1) |
+| `wert_text` | Textwert, falls keine Zahl |
+| `tags` | weitere Tags als JSON |
+
+Spaltenformat: `id`, `zeit` (UTC), `verbindung`, `tags` und je Variable eine Spalte (Name vereinfacht wie oben; heißt eine Variable `zeit`, `id`, `verbindung`, `measurement` oder `tags`, bekommt die Spalte ein `v_` davor). Der Spaltentyp richtet sich nach dem ersten Wert: Zahl (bool als 0/1) oder Text. Kommt später ein Text in eine Zahlenspalte, wird er wenn möglich umgewandelt, sonst übersprungen und im Log gemeldet.
+
+Beispiel (PostgreSQL), letzter Wert je Feld im Zeilenformat:
+```sql
+SELECT DISTINCT ON (verbindung, feld) verbindung, feld, zeit, wert_num
+FROM messwerte ORDER BY verbindung, feld, zeit DESC;
+```
+Beispiel Spaltenformat, Tabelle `pv`: `SELECT zeit, leistung, energie_heute FROM pv ORDER BY zeit DESC LIMIT 10;`
+
+Der Datenbank-Benutzer braucht Rechte für `CREATE TABLE` und (Spaltenformat) `ALTER TABLE` sowie `INSERT` und `SELECT` (für den Verlauf). Wer keine Schemarechte vergeben will, legt die Tabellen vorher selbst an.
+
+### Status einer Verbindung
+
+* **verbunden**: alle Variablen liefern Werte.
+* **Warnung**: die Verbindung steht, aber einzelne Variablen liefern keinen Wert (z. B. falsche OID, Register oder Gruppenadresse). Unter dem Namen der Verbindung steht, welche Variablen betroffen sind und warum; in der Tabelle sind sie rot markiert. Die übrigen Werte werden normal geschrieben.
+* **Fehler**: das Gerät ist nicht erreichbar; der Collector versucht es automatisch weiter (Grund steht ebenfalls unter dem Namen).
+
+### Puffer bei Datenbank-Ausfall
+
+Fällt eine Datenbank aus, puffert der Collector für genau diese Datenbank und schreibt alles nach, sobald sie wieder erreichbar ist; die anderen laufen unabhängig weiter.
+* Nach 30 s Ausfall (oder ab 20 000 wartenden Datensätzen) wandert der Puffer auf die Festplatte (`/data/puffer/`, unter Windows im Datenordner). Er übersteht damit auch einen Neustart des Containers bzw. Rechners.
+* Größe pro Datenbank im Reiter **Datenbanken → Puffer bei Ausfall**, Standard **3 GB**. Ein Wert braucht ca. 130 Byte, 1 GB ≈ 8 Mio. Werte. Beispiel: 100 Variablen im Sekundentakt = 4,3 Mio. Werte in 12 h ≈ 560 MB.
+* Ist der Puffer voll, werden die ältesten Werte verworfen. Ab dem eingestellten Füllstand (Standard 80 %) kommt eine Warnung über die Benachrichtigung.
+
+### Schreiben nur bei Änderung
+
+Standardmäßig wird jeder gelesene Wert geschrieben (jede Abfrage). In den Verbindungseinstellungen kann **Schreiben: nur bei Änderung** gewählt werden:
+* **Totzone:** geschrieben wird erst, wenn sich der Wert um *mehr* als diesen Betrag gegenüber dem zuletzt geschriebenen Wert ändert (z. B. `0.5` für 0,5 °C). `0` = jede Änderung.
+* **Spätestens schreiben nach (s):** Pflicht-Schreiben, auch wenn sich nichts ändert (Standard 600 s), damit Diagramme keine Lücken haben. `0` = nie.
+* Jede Variable kann das überschreiben (z. B. Zählerstände immer schreiben, Temperaturen nur bei Änderung). Die Anzeige in der Oberfläche zeigt weiterhin jeden gelesenen Wert.
+
+### Massenänderungen und CSV
+
+* **Mehrere Verbindungen:** in der Verbindungsliste *Mehrere auswählen* anklicken, Verbindungen anhaken und dann **Starten**, **Stoppen**, **Löschen** oder **Bearbeiten …**: Abfrageintervall, Measurement, Tags hinzufügen, Schreibmodus/Totzone/Spätestens-schreiben und Ziel-Datenbanken für alle gewählten Verbindungen. Nur ausgefüllte bzw. angehakte Felder werden geändert.
+
+* In der Variablenliste links Variablen anhaken (oben alle auf einmal). Dann **Aktivieren**, **Deaktivieren**, **Löschen** oder **Gemeinsam bearbeiten …**: Faktor, Offset, Measurement, Tags hinzufügen, Schreibmodus/Totzone sowie z. B. Datentyp oder Byte-Reihenfolge für alle gewählten Variablen. Nur ausgefüllte Felder werden geändert.
+* **CSV exportieren** lädt die Variablenliste als CSV (Trennzeichen `;`, öffnet direkt in Excel). Bearbeiten, speichern und mit **CSV importieren** wieder einlesen: Zeilen mit vorhandenem Namen werden aktualisiert, neue Namen angelegt. Spalten: `name`, `enabled` (1/0), `scale`, `offset`, `measurement`, `tags` (`a=b,c=d`), `schreiben` (`immer`/`aenderung`, leer = wie Verbindung), `totzone`, `spaetestens_s` und dahinter die Parameter des Verbindungstyps (z. B. `address`, `datatype`). So lassen sich auch Variablen von einer Verbindung auf eine andere kopieren.
+
+## Verlauf (Datenbank-Viewer)
+
+Reiter **Verlauf**: Datenbank wählen, links bis zu 8 Variablen anhaken, Zeitraum wählen (1 h … 1 Jahr). Die Werte werden direkt aus InfluxDB, MSSQL, MariaDB oder PostgreSQL gelesen und auf ca. 1 Punkt pro Bildschirmpixel gemittelt, damit auch ein Jahr flott lädt. Im Diagramm Bereich aufziehen = Zoom, Doppelklick = zurück; beim Überfahren der Kurve zeigt ein Feld neben dem Mauszeiger Zeit und Wert (zusätzlich in der Legende); *CSV* exportiert die angezeigten Daten. Zeiten ohne Wert (z. B. bei *Schreiben nur bei Änderung*) werden überbrückt, die Linie läuft durch und das Feld am Mauszeiger zeigt den zuletzt gültigen Wert. Wer Ausfälle sehen will, wählt *Lücke ab 15 min / 1 h / 6 h zeigen*: dann wird die Linie bei längeren Pausen unterbrochen (einzelne Werte dazwischen erscheinen als Punkt). Die Einstellung gilt auch auf der Betrachter-Seite und wird im Browser gemerkt. Standardmäßig bekommt jede Variable ein eigenes Diagramm (unterschiedliche Einheiten), abschaltbar.
+
+### Voreingestellte Ansichten (für Betrachter)
+
+Im Reiter **Verlauf** Datenbank und Variablen wählen und **Als Ansicht speichern …**: Name, Standard-Zeitraum, ein oder mehrere Diagramme. Freigabe *für alle Betrachter* oder nur für ausgewählte Betrachter. Über *– Ansicht laden –* lässt sich eine Ansicht wieder öffnen, ändern (gleicher Name überschreibt) oder löschen.
+
+Betrachter melden sich im Browser an und landen auf **`/ansicht`**: links die freigegebenen Ansichten, rechts die Diagramme. Sie können nur den **Zeitraum** ändern (1 h … 1 Jahr, *Von/bis*, mit der Maus zoomen, Doppelklick = zurück), Auto-Aktualisierung einschalten und die Werte als CSV laden. Variablen, Verbindungen und Einstellungen sehen sie nicht; der Server liefert ihnen nur die Daten der freigegebenen Ansichten. Direktlink auf eine Ansicht: `http://<server>:8090/ansicht#<Nr>`.
+
+## Benutzer und Anmeldung
+
+Gilt für alle Versionen (Docker/Unraid, Raspberry Pi, Windows). Die Oberfläche ist **nie ohne Anmeldung** erreichbar. Beim ersten Start legt man auf der Seite **Ersteinrichtung** mit dem **Einrichtungscode** den ersten Admin an. Der Code steht im Protokoll (Docker-Log, `journalctl -u datacollector`) und in `EINRICHTUNGSCODE.txt` im Datenordner; er gilt nur bis zur Einrichtung. Das Windows-Fenster ist automatisch angemeldet, dort den ersten Admin im Reiter **Benutzer** anlegen. Bestehende Installationen mit `WEBUI_PASSWORD` melden sich einfach mit diesem Benutzer/Passwort an.
+
+| Rolle | darf |
+|---|---|
+| **Admin** | alles: Verbindungen, Variablen, Datenbanken, Benachrichtigung, Sicherung, Benutzer, Domänen-Anmeldung |
+| **Bearbeiter** | Verbindungen, Variablen, Verlauf und Ansichten (keine Datenbanken, Benachrichtigung, Sicherung, Benutzer und keine SQL-Abfragen als Quelle) |
+| **Betrachter** | nur die freigegebenen Ansichten unter `/ansicht`, Zeitraum frei wählbar |
+
+* Benutzer anlegen, sperren, Passwort zurücksetzen, Rolle ändern; jeder kann sein eigenes Passwort ändern (mind. 8 Zeichen). Passwörter werden nur als Hash gespeichert (PBKDF2).
+* Nach 5 Fehlversuchen ist der Benutzername 5 Minuten gesperrt (20 Fehlversuche je IP-Adresse). Sitzungen laufen nach 12 h ohne Nutzung ab (`SESSION_HOURS`).
+* **Änderungsprotokoll:** Anmeldungen, Fehlversuche und jede Änderung mit Benutzer und Zeit (die letzten 5000 Einträge).
+* Der letzte aktive Admin kann nicht gelöscht, gesperrt oder herabgestuft werden.
+* Skripte/Programme können die API weiter mit HTTP-Basic-Anmeldung (`-u benutzer:passwort`) aufrufen. Im Browser zählt nur die Anmeldeseite: vom Browser gespeicherte Basic-Zugangsdaten (aus älteren Versionen) werden ignoriert, damit *Abmelden* wirkt und fremde Webseiten sie nicht ausnutzen können.
+* **Notfall-Zugang:** `WEBUI_USER`/`WEBUI_PASSWORD` (Unraid-Vorlage, `docker-compose.yml`, `/etc/default/datacollector`) funktionieren immer als Admin, auch wenn die Domäne nicht erreichbar ist. Leer lassen, wenn nicht gebraucht. Passwort vergessen ohne Notfall-Zugang:
+  * Docker: `docker exec datacollector python -m app.auth set-password <benutzer> <neues-passwort>`
+  * Raspberry Pi: `sudo -u datacollector env COLLECTOR_DB=/var/lib/datacollector/collector.db /opt/datacollector/venv/bin/python -m app.auth set-password <benutzer> <neues-passwort>` (im Ordner `/opt/datacollector`)
+  * Windows: `Datencollector.exe --set-password <benutzer> <neues-passwort>` (beim Dienst als Administrator)
+* Für den Zugriff aus dem Internet einen Reverse-Proxy mit HTTPS davorschalten (z. B. Nginx Proxy Manager/SWAG auf Unraid) oder HTTPS direkt einschalten (siehe *Sicherheit*).
+
+### Anmeldung mit Domänenkonto (Active Directory)
+
+Reiter **Benutzer → Anmeldung mit Domänenkonto**:
+
+* **Domänencontroller** (z. B. `dc01.firma.local`), **Verschlüsselung** LDAPS (Port 636) oder STARTTLS (Port 389), **Domäne** `firma.local`, **Basis-DN** `DC=firma,DC=local`.
+* **AD-Gruppen** für Admin, Bearbeiter und Betrachter eintragen (Name oder DN, verschachtelte Gruppen zählen mit). Wer in keiner Gruppe ist, kommt nicht hinein – außer unter *Ohne passende Gruppe* ist eine Rolle gewählt. Gesperrte AD-Konten werden abgewiesen.
+* Mit **Anmeldung testen** prüfen, welche Rolle ein Benutzer bekommt und in welchen Gruppen er ist.
+* Benutzer melden sich mit `benutzer`, `FIRMA\benutzer` oder `benutzer@firma.local` und ihrem Windows-Passwort an. Beim ersten Mal erscheinen sie in der Benutzerliste (Herkunft *Domäne*); die Rolle kommt bei jeder Anmeldung aus den Gruppen, zusätzliche Ansichten können dort freigegeben werden.
+* Ein **Dienstkonto** ist nur nötig, wenn normale Benutzer das Verzeichnis nicht lesen dürfen oder bei OpenLDAP/anderen LDAP-Servern (dann Benutzerfilter z. B. `(uid={user})`).
+* **Zertifikat:** Windows nutzt die Zertifikate des Systems (Firmen-CA per Gruppenrichtlinie). Unter Docker/Pi die Firmen-CA als PEM-Datei einbinden und `LDAP_CA_FILE=/data/firmen-ca.pem` setzen, oder im internen Netz „Zertifikat prüfen“ abschalten.
+* Lokale Benutzer funktionieren weiter (z. B. als Rückfallebene, falls der Domänencontroller ausfällt). Bevor die Domänen-Anmeldung aktiviert werden kann, muss es einen lokalen Admin oder den Notfall-Zugang geben.
+
+## Benachrichtigung
+
+Reiter **Benachrichtigung**: Kanäle anlegen (E-Mail/SMTP, Pushover, Telegram, ntfy, Gotify, Discord oder eine beliebige [Apprise-URL](https://github.com/caronc/apprise/wiki)) und mit *Testen* prüfen.
+Ist eine gestartete Verbindung oder eine aktive Datenbank länger als die eingestellte Zeit (Standard 5 min) gestört oder ein Puffer über der Warnschwelle, kommt eine Meldung mit Fehlertext; optional eine Erinnerung alle x Stunden und eine Entwarnung, sobald es wieder läuft.
+Die Sprache der Meldungen wird im selben Reiter unter *Sprache der Meldungen* eingestellt (unabhängig von der Sprache der Oberfläche).
+
+## Sprache
+
+Die Weboberfläche gibt es auf Deutsch, Englisch, Französisch, Italienisch, Spanisch, Niederländisch, Polnisch und Tschechisch. Die Auswahl steht oben rechts im Benutzermenü und auf der Anmeldeseite.
+* Beim ersten Aufruf wird die Sprache des Browsers genommen, sonst Deutsch.
+* Mit Anmeldung wird die gewählte Sprache **pro Benutzer** gespeichert (auch für Betrachter und Domänenkonten) und gilt dann auf jedem Gerät.
+* Namen von Verbindungen, Variablen, Datenbanken und Ansichten werden nie übersetzt. Fehlt eine Übersetzung, erscheint der englische und notfalls der deutsche Text.
+* Das Windows-Programm zeigt Tray-Menü und Meldungsfenster in der Sprache von Windows.
+
+**Weitere Sprache beisteuern:** `python tools/i18n_check.py --new sv` legt `app/static/lang/sv.json` mit den englischen Texten als Vorlage an. Links steht immer der deutsche Originaltext, rechts die Übersetzung; Platzhalter wie `{0}` müssen erhalten bleiben. `_name` ist der Name der Sprache in der Sprache selbst. Danach `python tools/i18n_check.py` laufen lassen und einen Pull Request schicken – die neue Sprache erscheint automatisch in der Auswahl. Wer neue Texte in die Oberfläche einbaut, trägt sie in allen Sprachdateien nach.
+
+## Siemens S7: TIA-Portal-Einstellungen (S7-1214C G2)
+
+* **S7CommPlus (empfohlen):** PUT/GET wird nicht gebraucht. Bei der G2 ist „Nur sichere PG/PC- und HMI-Kommunikation“ fest aktiv, deshalb TLS auf `auto` oder `an` lassen.
+* Für symbolischen Zugriff im DB bei den Variablen „Erreichbar aus HMI/OPC UA/Web API“ angehakt lassen.
+* Ist ein Zugriffsschutz/Passwort oder die lokale Benutzerverwaltung aktiv, Passwort (und ggf. Benutzer mit HMI-Zugriffsrecht) in der Verbindung eintragen.
+* **Fallback PUT/GET:** In den CPU-Eigenschaften „Zugriff über PUT/GET-Kommunikation durch entfernten Partner erlauben“ aktivieren, betroffene DBs auf „nicht optimiert“ stellen, Verbindungstyp *Siemens S7 (PUT/GET, klassisch)*, Rack 0 / Slot 1.
+
+Zertifikatsprüfung: Ohne CA-Datei bzw. Fingerprint merkt sich der Collector das TLS-Zertifikat der SPS beim ersten Verbinden (*Trust on first use*). Ändert es sich später oder meldet sich die SPS plötzlich ohne TLS, wird die Verbindung abgelehnt und die Fehlermeldung nennt den neuen Fingerprint. War die Änderung gewollt (neue SPS, neue Firmware), diesen Fingerprint im Feld *Zertifikat-Fingerprint* eintragen. Alternativ das exportierte SPS-Zertifikat in den Datenordner legen (`/mnt/user/appdata/datacollector/`) und `/data/<datei>.pem` als CA eintragen.
+
+## Modbus TCP
+
+* Verbindung: IP, Port (502), Unit-ID, Byte-/Wortreihenfolge für 32/64-Bit-Werte (meist ABCD, z. B. SMA/Fronius; manche Geräte CDAB).
+* **Adressierung:** „0-basiert“ = Adresse wie im Protokoll. Zählt das Handbuch ab 1 („Register 1“ = erstes Register), „1-basiert“ wählen. Bei der alten Schreibweise 30001/40001 (3 = Input-, 4 = Holding-Register) die führende Ziffer weglassen und über den *Registertyp* wählen, also 40001 → Holding Register, Adresse 1, 1-basiert.
+  Ausnahme: SunSpec-Geräte (Fronius, SolarEdge) und SMA verwenden echte Registernummern wie 40071 oder 30775 – diese direkt mit „0-basiert“ eintragen (die Gerätevorlagen machen das automatisch).
+* Variable: Registertyp (Holding FC3, Input FC4, Coil FC1, diskreter Eingang FC2), Adresse, Datentyp (INT16 … FLOAT64, BOOL, STRING). BOOL aus Register: Bit 0–15 angeben. Reihenfolge und Unit-ID lassen sich pro Variable überschreiben.
+* Benachbarte Register werden automatisch in einer Anfrage gelesen (max. 120). Lehnt das Gerät einen Block ab, wird einzeln gelesen; klappt das dauerhaft nur einzeln (z. B. KEBA), merkt sich der Collector das.
+
+## Modbus-Gerätevorlagen
+
+Bei Modbus TCP und Modbus RTU kann in der Verbindung eine **Gerätevorlage** gewählt werden. Danach listet **Variablen suchen** die passenden Register mit Datentyp und Faktor; einfach anhaken und übernehmen.
+
+| Vorlage | Unit-ID | Hinweise |
+|---|---|---|
+| SMA Wechselrichter | 3 | Modbus im Gerät (Sunny Portal/Weboberfläche) einschalten. Nachts liefert SMA „ungültig“ (NaN) – diese Werte werden nicht geschrieben. |
+| Fronius (SunSpec Float) | 1 | In der Weboberfläche des Wechselrichters unter *Modbus* (Gen24: *Kommunikation → Modbus*) „Datenexport über Modbus: TCP“ und **SunSpec Model Type: float** einstellen. Adressierung 0-basiert. |
+| Fronius Smart Meter | 200 | Zähler am Fronius-Wechselrichter, abgefragt über dessen IP (Float, Modell 213). |
+| SolarEdge / SunSpec Int+SF | 1 | Für SolarEdge und andere SunSpec-Geräte mit Ganzzahl + Skalierungsfaktor (Modell 101–103). |
+| Eastron SDM630/SDM120/SDM72 | 1 | Stromzähler, meist am RS485-Bus. |
+| KEBA P30 x-Serie / P40 | 255 | Wallbox, siehe Abschnitt KEBA. |
+| Alfen Eve | 1 | Wallbox. In ACE Service Installer „Active Load Balancing → Modbus TCP“ aktivieren. Ladestatus als Text (z. B. `C2` = lädt). |
+| Phoenix Contact / Wallbe | 255 | Wallbox-Controller EV-CC/EM-CP-PP-ETH (auch Wallbe Eco/Pro). Modbus per DIP-Schalter bzw. Weboberfläche aktivieren. |
+| Webasto Unite / Vestel EVC04 | 255 | Modbus in der Weboberfläche (Load Management → Modbus TCP) aktivieren. |
+| Webasto Next | 255 | Modbus in der App/Weboberfläche aktivieren. |
+| Mennekes AMTRON Compact 2.0s | 50 | Modbus TCP in der Weboberfläche aktivieren. |
+
+Eigene Variablen können zwei neue Felder nutzen: **Skalierungsregister (SunSpec)** – Wert = Rohwert × 10^SF – und **Ungültiger Rohwert** (z. B. `0x8000`), der dann nicht geschrieben wird.
+
+## Modbus RTU (RS485)
+
+* **Seriell:** USB-RS485-Adapter, Schnittstelle z. B. `/dev/ttyUSB0` (Linux/Pi/Docker) oder `COM3` (Windows); Baudrate, Parität, Stoppbits laut Gerät.
+* **RTU über TCP:** für Gateways (z. B. Waveshare, USR), die RTU-Telegramme unverändert über TCP weitergeben. (Gateways, die auf Modbus TCP übersetzen, einfach als *Modbus TCP* anlegen.)
+* Mehrere Geräte am selben Bus: eine Verbindung anlegen und bei den Variablen die **Unit-ID abweichend** setzen. Mehrere Verbindungen auf derselben Schnittstelle sind auch möglich – sie teilen sich den Anschluss und fragen nacheinander ab.
+* **Docker/Unraid:** den Adapter an den Container durchreichen. In der Unraid-Vorlage „Add another Path, Port, Variable, Label or Device“ → *Device* → `/dev/ttyUSB0`. Am besten den stabilen Pfad `/dev/serial/by-id/…` verwenden.
+* **Raspberry Pi:** das Installationsskript fügt den Dienstbenutzer der Gruppe `dialout` hinzu.
+
+## MQTT
+
+* Der Collector **abonniert** Topics und merkt sich die letzte Nachricht. Pro Abfrageintervall wird dieser Wert geschrieben. Mit „MQTT-Werte schreiben: nur neue Nachrichten“ wird nur geschrieben, wenn seit dem letzten Zyklus etwas Neues kam.
+* Variable: Topic (Wildcards `+`/`#` erlaubt, dann zählt die neueste passende Nachricht), optional JSON-Pfad (`ENERGY.Power`, `sensors[0].value`), Datentyp auto/zahl/bool/text. `ON/OFF`, `true/false`, `ein/aus` werden zu bool.
+* **Variablen suchen** lauscht 5 s auf dem Topic-Filter der Verbindung (Standard `#`) und listet alle Topics bzw. JSON-Felder mit aktuellem Wert zum Anhaken.
+* „Max. Alter“ verhindert, dass alte (z. B. retained) Werte endlos weitergeschrieben werden, wenn ein Gerät offline ist.
+* TLS: Broker-Zertifikat wird geprüft. Bei eigener CA/selbstsigniertem Broker die CA als PEM in den Datenordner legen und unter *CA-Zertifikat* eintragen (z. B. `/data/mqtt-ca.pem`).
+
+## OPC UA
+
+* Endpoint-URL, z. B. `opc.tcp://192.168.178.20:4840`. Variablen per NodeId, z. B. `ns=3;s="DB_Daten"."Leistung"` (Siemens) oder `ns=2;i=1001`.
+* **Variablen suchen** durchsucht den Adressraum ab dem Objects-Ordner (oder ab „Suchen ab NodeId“, max. 3000 Variablen).
+* Security: `None` oder `Basic256Sha256` / `Aes128_Sha256_RsaOaep` / `Aes256_Sha256_RsaPss` mit *Sign* bzw. *SignAndEncrypt*; Benutzer/Passwort oder anonym.
+* Bei Security ≠ None erzeugt der Collector ein eigenes Client-Zertifikat (`/data/opcua/client_cert.der`, unter Windows im Datenordner). Viele Server (z. B. S7-1500, KEPServer) lehnen es beim ersten Mal ab – dann im Server unter „abgelehnte Zertifikate“ als vertrauenswürdig markieren.
+* Alle Werte einer Verbindung werden in einer Anfrage gelesen; einzelne fehlerhafte Knoten (z. B. `BadNodeIdUnknown`) blockieren die anderen nicht.
+
+## KNX
+
+Verbindungstyp **KNX (KNXnet/IP)** über eine KNX-IP-Schnittstelle oder einen KNX-IP-Router:
+* **Verbindungsart:** *Tunneling (UDP)* für die meisten IP-Schnittstellen (MDT, Weinzierl, Gira, Siemens …), *Tunneling (TCP)* für neuere Schnittstellen und KNX Secure, *Routing (Multicast)* für IP-Router, *Automatisch* sucht eine Schnittstelle im Netz. Unter Docker braucht Routing und die automatische Suche das Netzwerk `host`; Tunneling geht auch im normalen Bridge-Netz.
+* **Unraid/Docker (Bridge-Netz):** Verbindungsart *Tunneling (UDP)* und die IP der Schnittstelle eintragen. Der NAT-Modus (Route Back) wird im Container automatisch eingeschaltet, damit die Schnittstelle ihre Antworten an die Unraid-IP schickt. Die automatische Suche per Multicast funktioniert im Bridge-Netz nicht; ist bei *Automatisch* eine IP eingetragen, wird direkt per Tunneling verbunden. Ältere Schnittstellen (z. B. MDT SCN-IP000.03) haben nur einen Tunnel: ist er durch ETS, Visualisierung oder Home Assistant belegt, lehnt die Schnittstelle ab.
+* **Variablen:** Gruppenadresse (z. B. `1/2/3`) und Datenpunkttyp (DPT) wie in der ETS, z. B. 9.001 Temperatur, 14.056 Leistung, 13.013 Energie kWh, 1.001 Schalten. *auto* rät nur aus der Telegrammlänge, besser den DPT angeben.
+* Der Collector **hört alle Gruppentelegramme mit** und schreibt je Zyklus den letzten Wert (oder nur bei neuen Telegrammen). *Leseanfragen senden*: „nur beim Start“ (Standard) holt fehlende Werte einmal ab, „jeder Zyklus“ fragt regelmäßig (Bus-Last beachten, Intervall nicht zu kurz). Antworten kommen nur von Objekten mit gesetztem Lese-Flag.
+* **ETS-Import** (Knopf bei der KNX-Verbindung): ETS-Projektdatei `.knxproj` (ETS 5/6, auch mit Projektpasswort) oder Gruppenadressen-Export der ETS als XML oder CSV auswählen. Alle Gruppenadressen erscheinen mit Namen (Umlaute bleiben), nach Haupt- und Mittelgruppe sortiert und mit dem DPT aus der ETS; Filter eingeben, gewünschte anhaken (oder mit dem Häkchen vor einer Haupt-/Mittelgruppe die ganze Gruppe; Gruppen lassen sich auf- und zuklappen, *Alle*/*Keine* gelten für die gefilterte Liste), *Ausgewählte übernehmen*. Die Datei wird nur gelesen und nicht gespeichert (max. 60 MB; Zip-Bomben und präparierte XML-Dateien werden abgewiesen). Ist ein DPT nicht in der Auswahlliste, wird der nächstliegende bzw. *auto* gesetzt – dann bitte prüfen.
+* **Suchen** hört 20 s am Bus mit und listet alle gesehenen Gruppenadressen mit Wert und vermutetem DPT zum Übernehmen.
+* **KNX IP Secure:** Keyring (`.knxkeys`) aus der ETS exportieren, in den Datenordner legen (z. B. `/data/haus.knxkeys`) und Pfad + Keyring-Passwort eintragen.
+* Es wird nie auf den Bus geschrieben, nur gelesen (Leseanfragen, max. 20 Telegramme/s).
+
+## Fronius
+
+Zwei Wege, je nach Geschmack auch beide gleichzeitig:
+* **Fronius (Solar API):** nur IP eintragen, nichts am Wechselrichter einstellen. **Variablen suchen** listet Leistungsfluss (`powerflow.Site.P_PV`, `P_Grid` (negativ = Einspeisung), `P_Load`, `P_Akku`), Wechselrichter- (`inverter.PAC.Value`, …), Smart-Meter- (`meter.0.…`) und Speicherwerte. Nachts fehlende Werte werden nicht geschrieben.
+* **Modbus TCP** mit den Vorlagen *Fronius (SunSpec Float)* und *Fronius Smart Meter* (Unit-ID 200). Am Wechselrichter muss Modbus TCP aktiviert und *float* eingestellt sein.
+
+## KEBA-Wallbox
+
+* **KEBA Wallbox (UDP)** für P20/P30 c- und x-Serie: IP eintragen. Bei der c-Serie muss DIP-Schalter **DSW1.3 auf ON** stehen. Werte: Ladeleistung `P`, Energie der Ladung `E pres`, Zählerstand `E total` (kWh), Ströme, Spannungen, Ladezustand.
+* Die KEBA antwortet immer an **UDP-Port 7090** – der Collector muss diesen Port empfangen können. Unter Docker/Unraid also Netzwerktyp *Host* verwenden oder `7090/udp` freigeben. Läuft auf demselben Rechner schon **evcc** mit der KEBA, ist der Port belegt: dann die Werte einfach über die **evcc**-Verbindung lesen.
+* **P30 x-Serie (ab Software 1.11) und P40:** alternativ über **Modbus TCP** mit der Vorlage *KEBA P30 x-Serie / P40* (Modbus in der Weboberfläche der Wallbox aktivieren). UDP und Modbus nicht gleichzeitig verwenden. Die KEBA liefert nur einen Wert pro Anfrage – der Collector erkennt das und fragt automatisch einzeln ab.
+
+## Weitere Wallboxen
+
+* **go-e Charger** (Typ *go-e Charger*): IP eintragen und in der go-e-App unter *Internet → Erweiterte Einstellungen* die **lokale HTTP-API v2** aktivieren (ältere Geräte: API v1, wird automatisch erkannt). Werte: Ladeleistung gesamt und je Phase, Ströme, Spannungen, Energie der Ladung, Zählerstand, Status.
+* **openWB:** liest man am einfachsten über **MQTT** (Broker = IP der openWB, Port 1883). openWB 2.x: z. B. `openWB/chargepoint/<Nr>/get/power` (W), `openWB/chargepoint/<Nr>/get/imported` (Wh); openWB 1.9: `openWB/lp/1/W`, `openWB/lp/1/kWhCounter`.
+* **ABL eMH** spricht Modbus ASCII über RS485, das wird nicht direkt unterstützt. Wer die ABL mit **evcc** steuert, liest die Werte über die evcc-Verbindung. Das gilt genauso für alle anderen Wallboxen, die evcc kennt.
+* **Easee** hat nur eine Cloud-API und ist deshalb nicht eingebaut.
+
+## evcc
+
+* evcc-URL eintragen (z. B. `http://192.168.178.60:7070`). **Variablen suchen** listet PV-, Netz-, Haus- und Akkuleistung sowie alle Ladepunkte (`loadpoints[0].chargePower`, `loadpoints[0].chargedEnergy`, …).
+
+## Stromzähler (Lesekopf)
+
+**USB-Lesekopf / TCP (Typ „Stromzähler (SML/D0-Lesekopf)“)**
+* Protokoll **SML** (die meisten modernen Zähler: eHZ, ISKRA MT175/MT631, EasyMeter, Logarex, Holley) – 9600 Baud 8N1. Am Zähler ggf. die PIN eingeben und „InF on“ setzen, sonst fehlen Leistung und Nachkommastellen.
+* Protokoll **D0 / IEC 62056-21** (ältere Zähler mit Textausgabe) – oft 300 Baud 7E1 mit Abfrage `/?!`.
+* Anschluss seriell (`/dev/ttyUSB0`, `COM4`) oder **TCP** (ser2net, WLAN-Leseköpfe im Transparent-/Bridge-Modus).
+* Variable = OBIS-Kennzahl, z. B. `1-0:1.8.0` (Bezug), `1-0:2.8.0` (Einspeisung), `1-0:16.7.0` (aktuelle Leistung). **Variablen suchen** zeigt alle Werte des Zählers mit Einheit. SML liefert Zählerstände meist in **Wh** (Faktor 0,001 für kWh).
+
+**WLAN-Lesekopf mit Tasmota (Typ „Stromzähler (WLAN-Lesekopf, Tasmota)“)**
+* Für Hichi, bitShake, Volkszähler-WiFi u. a. mit Tasmota-SML-Skript. IP eintragen, **Variablen suchen** listet die Werte aus dem Skript (z. B. `MT681.Total_in`, `MT681.Power_cur`).
+
+## Wasser-/Gaszähler (AI-on-the-Edge)
+
+* Für [AI-on-the-Edge-Device](https://github.com/jomjol/AI-on-the-edge-device) auf einer ESP32-CAM. IP eintragen, **Variablen suchen** bietet Zählerstand, Verbrauch pro Minute, Rohwert und vorherigen Wert an.
+* Werte mit Lesefehler (z. B. „Rate too high“ oder nicht erkannte Ziffern) werden nicht geschrieben – in der Datenbank landen nur plausible Zählerstände.
+* Abfrageintervall ruhig auf die Erkennungsrunde des Geräts abstimmen (meist 5 Minuten = 300 s).
+
+## HTTP/REST (JSON)
+
+Universeller Adapter für alles, was Werte als JSON über HTTP liefert (Wechselrichter-APIs, Wallboxen, eigene Skripte).
+* **Basis-URL**, z. B. `http://192.168.178.30/api/v1/data`; Methode GET oder POST (mit Body); Anmeldung keine/Basic/Digest/Bearer-Token; zusätzliche Header (z. B. `X-Api-Key: …`).
+* Pro Variable: optionaler **Pfad** (wird an die Basis-URL angehängt oder ist eine eigene volle URL) und **JSON-Pfad** wie `data.power` oder `sensors[0].value`. Liefert die URL nur eine Zahl (kein JSON), JSON-Pfad leer lassen.
+* Jede verschiedene URL wird pro Zyklus nur einmal abgerufen. **Variablen suchen** listet alle Werte der Basis-URL.
+
+## Shelly
+
+* Nur IP-Adresse eintragen, die Generation wird automatisch erkannt (Gen1 über `/status`, Gen2/Gen3/Gen4 über `/rpc/Shelly.GetStatus`).
+* Mit Passwortschutz: Gen1 Benutzer + Passwort wie im Gerät, Gen2+ nur das Passwort (Benutzer ist immer `admin`, Digest-Anmeldung).
+* Werte z. B. `switch:0.apower`, `switch:0.aenergy.total`, `em:0.total_act_power` (Gen2+) oder `meters[0].power`, `relays[0].ison` (Gen1). Am einfachsten über **Variablen suchen**.
+
+## Tasmota
+
+* IP-Adresse; Benutzer/Passwort nur, wenn in Tasmota ein Web-Passwort gesetzt ist (Benutzer Standard `admin`).
+* Gelesen wird `Status 0`; Werte z. B. `StatusSNS.ENERGY.Power`, `StatusSNS.ENERGY.Total`, `StatusSTS.POWER` (ON/OFF wird zu 1/0).
+
+## Home Assistant
+
+* URL, z. B. `http://192.168.178.60:8123`, und ein **Langzeit-Zugriffstoken** (in Home Assistant: Profil → Sicherheit → Langlebige Zugriffstoken).
+* Variable = Entität (`sensor.pv_leistung`), optional ein Attribut (`current_temperature`). Zustände `unavailable`/`unknown` werden übersprungen (nichts geschrieben), `on`/`off` wird zu 1/0.
+* Alle Entitäten werden pro Zyklus mit einer Anfrage gelesen. **Variablen suchen** listet alle Entitäten mit aktuellem Wert.
+
+## IP-Symcon
+
+* URL mit Port, z. B. `http://192.168.178.40:3777`. Anmeldung über die JSON-RPC-API: Benutzer = **Lizenz-E-Mail**, Passwort = **Fernzugriff-Passwort** (Kern-Instanzen → Fernzugriff).
+* Variable = Objekt-ID (z. B. `12345`). Alle Variablen werden gesammelt in einer Anfrage gelesen.
+* **Variablen suchen** listet alle Variablen mit Ort im Objektbaum (max. 2000); mit „Suchen ab Objekt-ID“ nur unterhalb einer Kategorie.
+
+## SNMP
+
+* v1, v2c (Community) und v3 (Benutzer, SHA/SHA-256/SHA-512/MD5, AES/DES).
+* Variable = OID, z. B. `1.3.6.1.2.1.1.3.0` (Laufzeit), `1.3.6.1.2.1.2.2.1.10.1` (empfangene Bytes Port 1), USV-MIB: `1.3.6.1.2.1.33.1.2.4.0` (Akkuladung %).
+* **Variablen suchen** (Standard „Erkannte Messwerte“) liest das Gerät aus und zeigt nur brauchbare Werte, nach Gruppen sortiert und filterbar:
+  * **System:** Laufzeit, Name, Beschreibung; bei Linux-Geräten (Router wie UniFi, NAS, Raspberry Pi) Systemlast, CPU-Leerlauf, RAM.
+  * **Ports** mit Namen und Beschreibung (z. B. „eth8 (WAN)“), verbundene zuerst: Empfangen/Gesendet als **Datenrate in bit/s**, Gesamtzähler, Status, Geschwindigkeit, Fehler.
+  * **CPU, Speicher, Datenträger** (HOST-RESOURCES-MIB), **Temperaturen** (LM-SENSORS), **USV** (UPS-MIB: Ladung, Restlaufzeit, Last, Netz/Batterie), **Synology** (Status, Temperaturen).
+  * „Alle OIDs ab Start-OID“ listet weiterhin den rohen Baum (max. 3000), aber ohne Routing-, ARP- und Verbindungstabellen.
+* **Auswertung „Änderung pro Sekunde“** je Variable macht aus einem Zähler eine Rate (Bytes/s; mit Faktor 8 Bit/s). Zählerüberlauf wird ausgeglichen, nach einem Geräteneustart wird ein Wert ausgelassen statt einen falschen Sprung zu schreiben.
+
+## SQL als Quelle
+
+Zusätzlich können MSSQL/MariaDB/PostgreSQL auch als **Verbindung** (Quelle) angelegt werden: jede Variable ist eine `SELECT`-Abfrage, die erste Zeile wird gelesen (mehrere Spalten = mehrere Felder). Erlaubt ist nur eine einzelne Leseabfrage (`SELECT`/`WITH`, kein `;`, keine Befehle wie `EXEC`, `INTO`, `DELETE`); PostgreSQL und MariaDB werden zusätzlich im Nur-Lese-Modus verbunden, die Transaktion wird immer zurückgerollt. Trotzdem gilt: **einen Datenbank-Benutzer nur mit Leserechten verwenden** (MSSQL z. B. `db_datareader`), denn die Prüfung ist nur eine Hilfe gegen Versehen. SQL-Quellen kann nur ein **Admin** anlegen und ändern.
+
+## Raspberry Pi / Linux
+
+Voraussetzung: **Raspberry Pi OS 64-Bit** (Bookworm oder neuer, Pi 3/4/5) bzw. Debian/Ubuntu mit Python ≥ 3.11.
+
+**Variante A – ohne Docker (empfohlen auf dem Pi):**
+```
+curl -fsSL https://raw.githubusercontent.com/badfrog18/datacollector/main/linux/install.sh | sudo bash
+```
+* installiert nach `/opt/datacollector`, Daten in `/var/lib/datacollector`, läuft als systemd-Dienst `datacollector` unter eigenem Benutzer
+* WebUI: `http://<pi-ip>:8090` (ersten Admin im Reiter *Benutzer* anlegen), Betrachter: `http://<pi-ip>:8090/ansicht`
+* Einstellungen (Port, Zeitzone, Notfall-Passwort): `/etc/default/datacollector`, danach `sudo systemctl restart datacollector`
+* **Update:** denselben Befehl erneut ausführen (Konfiguration bleibt erhalten)
+* Log: `journalctl -u datacollector -f`; Deinstallation: `sudo bash /opt/datacollector/uninstall.sh`
+
+**Variante B – mit Docker:** Das Image `ghcr.io/badfrog18/datacollector:latest` gibt es auch für arm64:
+```
+docker run -d --name datacollector --restart unless-stopped -p 8090:8080 -v /opt/datacollector-data:/data ghcr.io/badfrog18/datacollector:latest
+```
+
+32-Bit-Systeme (armv7) werden nicht offiziell unterstützt, weil dort für einige Datenbanktreiber keine fertigen Pakete existieren.
+
+## Windows-11-Programm (ohne Docker)
+
+`Datencollector.exe` ist dasselbe Programm als eigenes Windows-Fenster – kein Browser, kein Docker.
+
+* **Download:** auf GitHub unter *Releases* (bzw. bei jedem Build unter *Actions → Windows-Programm bauen → Artifacts*).
+* Starten per Doppelklick. Die Oberfläche öffnet sich in einem eigenen Fenster (Edge WebView2, in Windows 11 enthalten).
+* **Fenster schließen = weiter im Infobereich** (Symbol rechts unten), das Sammeln läuft weiter. Beenden: Rechtsklick auf das Symbol → *Beenden*.
+* Tray-Menü: *Öffnen*, *Mit Windows starten* (Autostart, startet minimiert), *Als Windows-Dienst einrichten …*, *Datenordner öffnen*, *Beenden*.
+* Daten und Log: `%LOCALAPPDATA%\Datencollector` (`collector.db`, `datacollector.log`). Eine Konfiguration aus dem Docker-Container lässt sich über *Sicherung → Export/Import* übernehmen (Passwörter danach neu eintragen).
+* Der interne Server lauscht nur auf `127.0.0.1` und ist im Netzwerk nicht sichtbar. Das eigene Fenster ist automatisch als Admin angemeldet.
+* **Web-Zugang im Netzwerk** (z. B. für Betrachter im Browser): Reiter *Benutzer → Web-Zugang im Netzwerk* einschalten und Port wählen (Standard 8090), dann das Programm bzw. den Dienst neu starten. Erreichbar unter `http://<rechner>:<port>`, Betrachter unter `/ansicht`. Geht erst, wenn mindestens ein Admin-Benutzer existiert. Die Windows-Firewall-Regel dazu steht in der Oberfläche (`netsh advfirewall firewall add rule …`, als Administrator).
+* Parameter: `--minimized` (im Tray starten), `--no-window` (nur Collector ohne Fenster), `--data <Ordner>`, `--port <Nr>` (interner Port, Standard 8091), `--set-password <benutzer> <passwort>` (Notfall: Admin anlegen bzw. Passwort zurücksetzen).
+* **Windows Server / Dauerbetrieb ohne Anmeldung:** Tray-Menü → *Als Windows-Dienst einrichten …* (fragt nach Administratorrechten) oder in einer Admin-Konsole `Datencollector.exe --service-install`. Der Dienst „Datencollector“ startet automatisch mit Windows, läuft ohne angemeldeten Benutzer und wird nach Abstürzen neu gestartet. Die bisherige Konfiguration wird übernommen; Daten danach in `%ProgramData%\Datencollector`. Zur Bedienung einfach `Datencollector.exe` öffnen – das Fenster verbindet sich mit dem Dienst (beim Dienst mit Anmeldung, sobald Benutzer angelegt sind). Für den Browser-Zugang im Netzwerk die Einstellung *Web-Zugang im Netzwerk* (siehe oben) verwenden und den Dienst neu starten. Entfernen: Tray-Menü oder `--service-remove`.
+* **Domäne / Dienstkonto:** Standard ist LocalSystem. Für Zugriff auf Netzwerkressourcen bzw. MSSQL mit Windows-Anmeldung unter einem Domänenkonto installieren: `Datencollector.exe --service-install --service-user FIRMA\svc-collector --service-password ...` oder mit gMSA: `--service-user FIRMA\gmsa-collector$` (ohne Passwort). Das Recht „Als Dienst anmelden“ und Schreibrechte auf den Datenordner werden automatisch gesetzt.
+* **MSSQL mit Windows-Anmeldung:** In der Datenbank (Ziel oder Quelle) „Anmeldung: Windows (Konto des Programms/Dienstes)“ wählen – dann wird das Konto verwendet, unter dem der Collector läuft (z. B. das Dienstkonto bzw. bei LocalSystem das Computerkonto `FIRMA\SERVER$`). Alternativ „Windows-Benutzer“ mit `FIRMA\benutzer` und Passwort.
+* Windows SmartScreen warnt beim ersten Start, weil die EXE nicht signiert ist: *Weitere Informationen → Trotzdem ausführen*.
+* Selbst bauen: Python 3.12 installieren, dann `powershell -ExecutionPolicy Bypass -File windows\build.ps1`.
+
+## Neuen Verbindungstyp hinzufügen
+
+Datei `app/plugins/meintyp.py` anlegen:
+
+```python
+from .base import ConnectionPlugin, Field
+
+class MeinTyp(ConnectionPlugin):
+    type_id = "meintyp"
+    label = "Mein Gerät"
+    connection_fields = [Field("host", "IP-Adresse", required=True)]
+    variable_fields = [Field("register", "Register", "number", required=True)]
+
+    def connect(self): ...            # self.params enthält die Verbindungsfelder
+    def disconnect(self): ...
+    def read(self, variables):        # jede Variable: {"id", "name", <variable_fields>}
+        return {v["id"]: 42 for v in variables}
+```
+
+`read()` liefert pro Variable einen Wert oder eine Exception; fehlt eine Variable im Ergebnis, wird für sie in diesem Zyklus nichts geschrieben. Optional `supports_browse = True` und `browse()` für „Variablen suchen“.
+
+Image neu bauen, fertig – Formulare in der WebUI entstehen automatisch aus `connection_fields`/`variable_fields`.
+
+## Updates
+
+Der Collector fragt alle 12 Stunden bei GitHub nach der neuesten Version (nur die Versionsnummer, es werden keine Daten über die Installation gesendet). Ist eine neuere da, erscheint für Admins oben ein Hinweis, im Log eine Meldung und, falls eingerichtet, eine Benachrichtigung. Einstellungen und *Jetzt suchen* im Reiter **Sicherung → Updates**; ganz abschalten mit der Umgebungsvariable `UPDATE_CHECK=0`.
+* **Windows (Programm und Dienst):** *Jetzt installieren* lädt `Datencollector.exe` aus dem GitHub-Release, prüft sie gegen `SHA256SUMS.txt` desselben Releases, tauscht die EXE aus und startet neu (der Dienst wird von Windows automatisch neu gestartet). Bei falscher Prüfsumme wird nichts geändert. Die alte Version bleibt bis zum nächsten Start als `Datencollector.exe.old` liegen.
+* **Docker/Unraid:** nur Hinweis, das Update läuft wie gewohnt über Unraid (*Nach Updates suchen → Update anwenden*).
+* **Raspberry Pi/Linux:** nur Hinweis; Update mit demselben Befehl wie die Installation (`curl … install.sh | sudo bash`), Daten bleiben erhalten. Der Dienst selbst hat absichtlich keine Rechte, sich auszutauschen.
+
+## Sicherheit
+
+* **Anmeldung immer aktiv**, Rollen werden bei jedem Aufruf im Server geprüft (siehe *Benutzer und Anmeldung*).
+* **Passwörter und Tokens** von Geräten und Datenbanken zeigt die Oberfläche nie an (`********`). Wird die Adresse, der Port oder die Verschlüsselung einer Verbindung geändert, muss das Passwort neu eingegeben werden – so kann niemand eine Verbindung auf einen eigenen Rechner umbiegen und sich das gespeicherte Passwort schicken lassen.
+* **Export** (*Sicherung*) enthält keine Passwörter, Tokens und HTTP-Header. Nach einem Import diese neu eintragen.
+* **Sprachdateien** sind reine Daten: Übersetzungen werden nur als Text eingesetzt (nie als HTML), der Sprachcode wird streng geprüft (keine Pfade).
+* Schutz gegen Fremdseiten-Angriffe (CSRF: eigener Kopf + Origin-Prüfung), Sicherheits-Header (CSP, `X-Frame-Options`). Optional `ALLOWED_HOSTS=collector.firma.local,192.168.178.60` – dann werden nur diese Hostnamen angenommen.
+* **HTTPS:** Docker/Pi mit `HTTPS=1` (selbstsigniertes Zertifikat wird in `<Datenordner>/tls/` erzeugt, Fingerprint im Log) oder eigenes Zertifikat mit `TLS_CERT=/data/cert.pem` und `TLS_KEY=/data/key.pem`. Windows: beim *Web-Zugang im Netzwerk* Häkchen *HTTPS*. Bei Docker auf Unraid ist der Port dann `https://<unraid-ip>:8090`.
+* **Docker** läuft nicht als root, sondern als `PUID`/`PGID` (Standard 99/100 = Unraid *nobody/users*); der Datenordner wird beim Start passend übernommen. USB-Leseköpfe/RS485-Adapter, die per `--device` durchgereicht werden, bekommen automatisch die nötige Gruppe. Notfalls `RUN_AS_ROOT=1`.
+* **Dateirechte:** Konfiguration und Puffer sind nur für den Collector lesbar (Linux 600/700). Der Windows-Dienst setzt seinen Datenordner `%ProgramData%\Datencollector` auf *nur SYSTEM und Administratoren* und startet die EXE aus `%ProgramFiles%\Datencollector` (dort können normale Benutzer sie nicht austauschen). Update des Dienstes: neue EXE herunterladen und *Als Windows-Dienst einrichten* erneut ausführen.
+* **Windows-Dienstkonto:** am besten ein gMSA (`--service-user FIRMA\gmsa-collector$`) oder ein eigenes Dienstkonto mit nur den nötigen Rechten. LocalSystem meldet sich bei MSSQL mit Windows-Anmeldung als Computerkonto an – nur für Tests. Das Passwort eines Dienstkontos nicht mit `--service-password` auf der Kommandozeile angeben (landet im Verlauf); ohne den Parameter wird es abgefragt.
+* **Raspberry Pi:** systemd-Dienst unter eigenem Benutzer mit Härtung (`ProtectSystem=strict`, `NoNewPrivileges` …), `/etc/default/datacollector` nur für root und den Dienst lesbar. Das Installationsskript lädt den aktuellen Stand von GitHub; wer eine feste Version will, setzt `BRANCH=<tag>`.
+* **TLS-Prüfung:** HTTP-Quellen prüfen Zertifikate standardmäßig; S7CommPlus merkt sich das SPS-Zertifikat; PostgreSQL mit `verify-full` (+ CA-Datei) prüft Zertifikat und Servername; MQTT und LDAP mit eigener CA. Zertifikatsdateien müssen im Datenordner liegen.
+* Abhängigkeiten werden wöchentlich von Dependabot geprüft; GitHub Actions sind auf feste Versionen (Commit-SHA) gepinnt.
+* Sicherheitslücken bitte als GitHub-Issue (ohne Details) oder direkt an den Betreiber melden.
+
+## Bibliotheken
+
+Alle verwendeten Bibliotheken mit Lizenz stehen in [THIRD_PARTY.md](THIRD_PARTY.md), die Versionen in `requirements.txt`. Wichtig zu wissen:
+* [s7commplus](https://pypi.org/project/s7commplus/) 0.9.0 (S7CommPlus V1/V2-TLS/V3, symbolischer Zugriff) ist vom Autor an S7-1200 (FW 4.x) und S7-1500 getestet; die **S7-1200 G2 ist dort nicht ausdrücklich validiert**.
+* [influxdb-client](https://pypi.org/project/influxdb-client/) spricht InfluxDB 2.x; InfluxDB 1.8 geht über deren Kompatibilitäts-API.
+
+## Lizenz
+
+MIT-Lizenz, siehe [LICENSE](LICENSE). Lizenzen der verwendeten Bibliotheken: [THIRD_PARTY.md](THIRD_PARTY.md).

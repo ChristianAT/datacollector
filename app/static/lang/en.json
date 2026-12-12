@@ -884,6 +884,7 @@
  "{0} Fehler": "{0} error",
  "{0} Gruppenadressen aus {1}. Gewünschte anhaken und übernehmen.": "{0} group addresses from {1}. Tick the ones you want and add them.",
  "{0} Punkte · Mittelwert je {1} · Bereich mit der Maus aufziehen = Zoom, Doppelklick = zurück": "{0} points · average per {1} · drag an area with the mouse = zoom, double-click = back",
+ "{0} Variable(n)": "{0} variable(s)",
  "{0} Variablen gefunden.": "{0} variables found.",
  "{0} Variablen gemeinsam bearbeiten": "Edit {0} variables together",
  "{0} Variablen löschen?": "Delete {0} variables?",
