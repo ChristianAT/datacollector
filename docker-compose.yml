@@ -7,6 +7,9 @@ services:
       - "8090:8080"
     volumes:
       - /mnt/user/appdata/datacollector:/data
+    # optional: USB-Lesekopf oder RS485-Adapter durchreichen
+    # devices:
+    #   - /dev/ttyUSB0:/dev/ttyUSB0
     environment:
       - TZ=Europe/Vienna
       # optional: Passwortschutz für die WebUI

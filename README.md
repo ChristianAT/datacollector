@@ -2,7 +2,7 @@
 
 Docker-Container für Unraid: liest Werte aus Geräten und schreibt sie in eine oder mehrere Datenbanken.
 
-* **Quellen (Verbindungen):** Siemens S7 (S7CommPlus), Siemens S7 (PUT/GET), Modbus TCP, MQTT, OPC UA, HTTP/REST (JSON), Shelly, Tasmota, Home Assistant, IP-Symcon, SQL-Abfragen (MSSQL/MariaDB/PostgreSQL), Simulator
+* **Quellen (Verbindungen):** Siemens S7 (S7CommPlus), Siemens S7 (PUT/GET), Modbus TCP, MQTT, OPC UA, Modbus RTU (RS485), SNMP, HTTP/REST (JSON), Shelly, Tasmota, Home Assistant, IP-Symcon, Stromzähler-Lesekopf (SML/D0, USB/TCP/WLAN), Wasserzähler (AI-on-the-Edge), SQL-Abfragen (MSSQL/MariaDB/PostgreSQL), Simulator
 * **Ziele (Datenbanken):** InfluxDB 2.x, Microsoft SQL Server, MariaDB/MySQL, PostgreSQL – pro Verbindung auswählbar
 Alles wird über die Weboberfläche eingerichtet: Verbindung anlegen, Variablen wählen, starten.
 
@@ -135,6 +135,50 @@ Universeller Adapter für alles, was Werte als JSON über HTTP liefert (Wechselr
 * URL mit Port, z. B. `http://192.168.178.40:3777`. Anmeldung über die JSON-RPC-API: Benutzer = **Lizenz-E-Mail**, Passwort = **Fernzugriff-Passwort** (Kern-Instanzen → Fernzugriff).
 * Variable = Objekt-ID (z. B. `12345`). Alle Variablen werden gesammelt in einer Anfrage gelesen.
 * **Variablen suchen** listet alle Variablen mit Ort im Objektbaum (max. 2000); mit „Suchen ab Objekt-ID“ nur unterhalb einer Kategorie.
+
+## Modbus-Gerätevorlagen
+
+Bei Modbus TCP und Modbus RTU kann in der Verbindung eine **Gerätevorlage** gewählt werden. Danach listet **Variablen suchen** die passenden Register mit Datentyp und Faktor; einfach anhaken und übernehmen.
+
+| Vorlage | Unit-ID | Hinweise |
+|---|---|---|
+| SMA Wechselrichter | 3 | Modbus im Gerät (Sunny Portal/Weboberfläche) einschalten. Nachts liefert SMA „ungültig“ (NaN) – diese Werte werden nicht geschrieben. |
+| Fronius (SunSpec Float) | 1 | Am Wechselrichter: Kommunikation → Modbus → „Datenexport über Modbus: TCP“, **Sunspec Model Type: float**. Adressierung bleibt 0-basiert. |
+| SolarEdge / SunSpec Int+SF | 1 | Für SolarEdge und andere SunSpec-Geräte mit Ganzzahl + Skalierungsfaktor (Modell 101–103). |
+| Eastron SDM630/SDM120/SDM72 | 1 | Stromzähler, meist am RS485-Bus. |
+
+Eigene Variablen können zwei neue Felder nutzen: **Skalierungsregister (SunSpec)** – Wert = Rohwert × 10^SF – und **Ungültiger Rohwert** (z. B. `0x8000`), der dann nicht geschrieben wird.
+
+## Modbus RTU (RS485)
+
+* **Seriell:** USB-RS485-Adapter, Schnittstelle z. B. `/dev/ttyUSB0` (Linux/Pi/Docker) oder `COM3` (Windows); Baudrate, Parität, Stoppbits laut Gerät.
+* **RTU über TCP:** für Gateways (z. B. Waveshare, USR), die RTU-Telegramme ungewandelt über TCP weitergeben. (Gateways, die auf Modbus TCP übersetzen, einfach als *Modbus TCP* anlegen.)
+* Mehrere Geräte am selben Bus: eine Verbindung anlegen und bei den Variablen die **Unit-ID abweichend** setzen. Mehrere Verbindungen auf derselben Schnittstelle sind auch möglich – sie teilen sich den Anschluss und fragen nacheinander ab.
+* **Docker/Unraid:** den Adapter an den Container durchreichen. In der Unraid-Vorlage „Add another Path, Port, Variable, Label or Device“ → *Device* → `/dev/ttyUSB0`. Am besten den stabilen Pfad `/dev/serial/by-id/…` verwenden.
+* **Raspberry Pi:** das Installationsskript fügt den Dienstbenutzer der Gruppe `dialout` hinzu.
+
+## SNMP
+
+* v1, v2c (Community) und v3 (Benutzer, SHA/SHA-256/SHA-512/MD5, AES/DES).
+* Variable = OID, z. B. `1.3.6.1.2.1.1.3.0` (Laufzeit), `1.3.6.1.2.1.2.2.1.10.1` (empfangene Bytes Port 1), USV-MIB: `1.3.6.1.2.1.33.1.2.4.0` (Akkuladung %).
+* **Variablen suchen** durchläuft den Baum ab „Suchen ab OID“ (max. 3000 Werte).
+
+## Stromzähler (Lesekopf)
+
+**USB-Lesekopf / TCP (Typ „Stromzähler (SML/D0-Lesekopf)“)**
+* Protokoll **SML** (die meisten modernen Zähler: eHZ, ISKRA MT175/MT631, EasyMeter, Logarex, Holley) – 9600 Baud 8N1. Am Zähler ggf. die PIN eingeben und „InF on“ setzen, sonst fehlen Leistung und Nachkommastellen.
+* Protokoll **D0 / IEC 62056-21** (ältere Zähler mit Textausgabe) – oft 300 Baud 7E1 mit Abfrage `/?!`.
+* Anschluss seriell (`/dev/ttyUSB0`, `COM4`) oder **TCP** (ser2net, WLAN-Leseköpfe im Transparent-/Bridge-Modus).
+* Variable = OBIS-Kennzahl, z. B. `1-0:1.8.0` (Bezug), `1-0:2.8.0` (Einspeisung), `1-0:16.7.0` (aktuelle Leistung). **Variablen suchen** zeigt alle Werte des Zählers mit Einheit. SML liefert Zählerstände meist in **Wh** (Faktor 0,001 für kWh).
+
+**WLAN-Lesekopf mit Tasmota (Typ „Stromzähler (WLAN-Lesekopf, Tasmota)“)**
+* Für Hichi, bitShake, Volkszähler-WiFi u. a. mit Tasmota-SML-Skript. IP eintragen, **Variablen suchen** listet die Werte aus dem Skript (z. B. `MT681.Total_in`, `MT681.Power_cur`).
+
+## Wasser-/Gaszähler (AI-on-the-Edge)
+
+* Für [AI-on-the-Edge-Device](https://github.com/jomjol/AI-on-the-edge-device) auf einer ESP32-CAM. IP eintragen, **Variablen suchen** bietet Zählerstand, Verbrauch pro Minute, Rohwert und vorherigen Wert an.
+* Werte mit Lesefehler (z. B. „Rate too high“ oder nicht erkannte Ziffern) werden nicht geschrieben – in der Datenbank landen nur plausible Zählerstände.
+* Abfrageintervall ruhig auf die Erkennungsrunde des Geräts abstimmen (meist 5 Minuten = 300 s).
 
 ## SQL als Quelle
 

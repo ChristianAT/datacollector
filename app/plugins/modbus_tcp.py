@@ -1,13 +1,16 @@
-"""Modbus TCP (Bibliothek: pymodbus).
+"""Modbus TCP und gemeinsame Modbus-Logik (Bibliothek: pymodbus).
 
 Liest Holding-/Input-Register, Coils und diskrete Eingänge. Benachbarte Register
 werden zu Blöcken zusammengefasst (max. 120 Register pro Anfrage).
 """
 from __future__ import annotations
 
+import math
 import struct
+import threading
 
 from .base import ConnectionPlugin, Field
+from . import _modbus_templates as tpl
 
 TYPES = {
     # name: (Register, struct-Format)
@@ -38,21 +41,31 @@ def _decode(regs: list[int], dtype: str, order: str, bit=None, length=None):
     return struct.unpack(">" + TYPES[dtype][1], raw)[0]
 
 
-class ModbusTcpPlugin(ConnectionPlugin):
-    type_id = "modbus_tcp"
-    label = "Modbus TCP"
-    description = "Wechselrichter, Zähler, Wärmepumpen usw. über Modbus TCP (Port 502)."
-    connection_fields = [
-        Field("host", "IP-Adresse", required=True),
-        Field("port", "Port", "number", 502),
-        Field("unit_id", "Unit-ID / Slave-ID", "number", 1),
-        Field("byte_order", "Byte-/Wortreihenfolge", "select", ORDERS[0], options=ORDERS,
-              help="Für 32/64-Bit-Werte. Meist ABCD, manche Geräte CDAB."),
-        Field("address_base", "Adressierung", "select", "0-basiert",
-              options=["0-basiert", "1-basiert"],
-              help="1-basiert: Adresse 1 im Handbuch = Register 0 im Protokoll"),
-        Field("timeout", "Timeout (s)", "number", 3),
-    ]
+def _to_int(text):
+    text = str(text).strip()
+    if not text:
+        return None
+    return int(text, 16) if text.lower().startswith("0x") else int(float(text))
+
+
+def _invalid_for(dtype, invalid):
+    """Ungültig-Rohwert an die Vorzeichenbehandlung des Datentyps anpassen (0x8000 -> -32768 bei INT16)."""
+    bits = {"INT16": 16, "INT32": 32, "INT64": 64}.get(dtype)
+    if bits and invalid >= 2 ** (bits - 1):
+        invalid -= 2 ** bits
+    return invalid
+
+
+ORDER_FIELD = Field("byte_order", "Byte-/Wortreihenfolge", "select", ORDERS[0], options=ORDERS,
+                    help="Für 32/64-Bit-Werte. Meist ABCD, manche Geräte CDAB.")
+BASE_FIELD = Field("address_base", "Adressierung", "select", "0-basiert", options=["0-basiert", "1-basiert"],
+                   help="1-basiert: Adresse 1 im Handbuch = Register 0 im Protokoll")
+TEMPLATE_FIELD = Field("template", "Gerätevorlage", "select", tpl.NONE, options=[tpl.NONE] + list(tpl.TEMPLATES),
+                       help="Mit Vorlage listet 'Variablen suchen' die passenden Register zum Übernehmen")
+
+
+class _ModbusBase(ConnectionPlugin):
+    supports_browse = True
     variable_fields = [
         Field("register_type", "Registertyp", "select", "Holding Register (FC3)", options=list(REG_TYPES)),
         Field("address", "Adresse", "number", required=True, help="Registernummer laut Handbuch"),
@@ -61,20 +74,21 @@ class ModbusTcpPlugin(ConnectionPlugin):
         Field("length", "Länge (Register, nur STRING)", "number", 8),
         Field("byte_order", "Reihenfolge abweichend", "select", "wie Verbindung", options=["wie Verbindung"] + ORDERS),
         Field("unit_id", "Unit-ID abweichend", "number", help="Leer = wie Verbindung"),
+        Field("sf_address", "Skalierungsregister (SunSpec)", "number",
+              help="Adresse eines INT16-Skalierungsfaktors: Wert = Rohwert × 10^SF. Leer = keiner"),
+        Field("invalid", "Ungültiger Rohwert", help="z. B. 0x8000 oder 0xFFFFFFFF: dieser Wert wird nicht geschrieben"),
     ]
 
     def __init__(self, params):
         super().__init__(params)
         self.client = None
+        self.lock = threading.Lock()
+
+    def _make_client(self):
+        raise NotImplementedError
 
     def connect(self):
-        from pymodbus.client import ModbusTcpClient
-        p = self.params
-        c = ModbusTcpClient(p["host"], port=int(p.get("port") or 502), timeout=float(p.get("timeout") or 3),
-                            retries=1, reconnect_delay=0)
-        if not c.connect():
-            raise ConnectionError(f"Modbus-Gerät {p['host']}:{p.get('port') or 502} nicht erreichbar")
-        self.client = c
+        self.client = self._make_client()
 
     def disconnect(self):
         if self.client is not None:
@@ -83,6 +97,9 @@ class ModbusTcpPlugin(ConnectionPlugin):
             except Exception:
                 pass
             self.client = None
+
+    def browse(self):
+        return tpl.browse_items(self.params.get("template"), self.params.get("address_base"))
 
     def _norm(self, v):
         rtype = REG_TYPES.get(v.get("register_type") or "Holding Register (FC3)", v.get("register_type") or "holding")
@@ -109,12 +126,56 @@ class ModbusTcpPlugin(ConnectionPlugin):
               "coil": c.read_coils, "discrete": c.read_discrete_inputs}[rtype]
         rr = fn(start, count=count, device_id=unit)
         if rr.isError():
-            raise IOError(f"Modbus-Fehler bei {rtype} {start}+{count}: {rr}")
+            raise IOError(f"Modbus-Fehler bei {rtype} {start}+{count} (Unit {unit}): {rr}")
         return rr.bits[:count] if rtype in ("coil", "discrete") else rr.registers
 
     def read(self, variables):
         if self.client is None or not self.client.connected:
             raise ConnectionError("Modbus-Verbindung getrennt")
+        # SunSpec-Skalierungsregister als zusätzliche INT16-Werte mitlesen
+        extra, sf_of = {}, {}
+        for v in variables:
+            if v.get("sf_address") not in (None, ""):
+                try:
+                    key = f"__sf_{v.get('register_type')}_{v.get('unit_id')}_{int(v['sf_address'])}"
+                except (TypeError, ValueError):
+                    continue
+                extra[key] = {"id": key, "register_type": v.get("register_type"), "address": v["sf_address"],
+                              "datatype": "INT16", "unit_id": v.get("unit_id")}
+                sf_of[v["id"]] = key
+        with self.lock:
+            raw = self._read_raw(list(variables) + list(extra.values()))
+        results = {}
+        for v in variables:
+            vid = v["id"]
+            if vid not in raw:
+                continue
+            val = raw[vid]
+            if isinstance(val, Exception):
+                results[vid] = val
+                continue
+            if isinstance(val, float) and (math.isnan(val) or math.isinf(val)):
+                continue  # nicht verfügbar -> nichts schreiben
+            try:
+                inv = _to_int(v.get("invalid") or "")
+            except ValueError:
+                results[vid] = ValueError(f"Ungültiger Rohwert-Eintrag {v.get('invalid')!r}")
+                continue
+            if inv is not None and isinstance(val, int) and not isinstance(val, bool) \
+                    and val == _invalid_for((v.get("datatype") or "").upper(), inv):
+                continue
+            if vid in sf_of:
+                sf = raw.get(sf_of[vid])
+                if isinstance(sf, Exception):
+                    results[vid] = IOError(f"Skalierungsregister: {sf}")
+                    continue
+                if sf == -32768:
+                    continue
+                val = val / (10.0 ** -sf) if sf < 0 else val * (10.0 ** sf)
+            results[vid] = val
+        return results
+
+    def _read_raw(self, variables):
         results, groups = {}, {}
         for v in variables:
             try:
@@ -139,7 +200,7 @@ class ModbusTcpPlugin(ConnectionPlugin):
                 end = max(a + n for _, a, n, _ in chunk)
                 try:
                     data = self._request(rtype, unit, start, end - start)
-                except Exception as e:
+                except Exception:
                     if not self.client.connected:
                         raise
                     # Block abgelehnt (z. B. Lücke mit ungültigen Registern) -> einzeln versuchen
@@ -155,3 +216,28 @@ class ModbusTcpPlugin(ConnectionPlugin):
                     except Exception as e:
                         results[v["id"]] = e
         return results
+
+
+class ModbusTcpPlugin(_ModbusBase):
+    type_id = "modbus_tcp"
+    label = "Modbus TCP"
+    description = ("Wechselrichter, Zähler, Wärmepumpen usw. über Modbus TCP (Port 502). "
+                   "Vorlagen für SMA, Fronius, SolarEdge/SunSpec und Eastron-Zähler.")
+    connection_fields = [
+        Field("host", "IP-Adresse", required=True),
+        Field("port", "Port", "number", 502),
+        Field("unit_id", "Unit-ID / Slave-ID", "number", 1, help="SMA: 3, Fronius/SolarEdge: 1"),
+        TEMPLATE_FIELD,
+        ORDER_FIELD,
+        BASE_FIELD,
+        Field("timeout", "Timeout (s)", "number", 3),
+    ]
+
+    def _make_client(self):
+        from pymodbus.client import ModbusTcpClient
+        p = self.params
+        c = ModbusTcpClient(p["host"].strip(), port=int(p.get("port") or 502), timeout=float(p.get("timeout") or 3),
+                            retries=1, reconnect_delay=0)
+        if not c.connect():
+            raise ConnectionError(f"Modbus-Gerät {p['host']}:{p.get('port') or 502} nicht erreichbar")
+        return c

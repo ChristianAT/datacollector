@@ -344,3 +344,102 @@ class IpSymconPlugin(_HttpBase):
             out.append(c)
             out.extend(self._children(c, depth + 1))
         return out
+
+
+# ----------------------------------------------------- WLAN-Lesekopf (Tasmota)
+class TasmotaMeterPlugin(TasmotaPlugin):
+    type_id = "tasmota_meter"
+    label = "Stromzähler (WLAN-Lesekopf, Tasmota)"
+    description = ("WLAN-Leseköpfe mit Tasmota-SML-Skript (z. B. Hichi, bitShake, Volkszähler-WiFi). "
+                   "Variablen suchen listet die Zählerwerte aus dem Skript, z. B. Total_in, Power_cur.")
+    variable_fields = [
+        Field("json_path", "Wert", required=True, help="z. B. MT681.Total_in oder SML.Power_curr (Name laut Tasmota-Skript)"),
+        Field("datatype", "Datentyp", "select", "zahl", options=DTYPES),
+    ]
+
+    def connect(self):
+        super().connect()
+        self.url = self.url.replace("cmnd=Status%200", "cmnd=Status%2010")
+
+    def _sensors(self):
+        doc = get_json(self.s, self.url, self.timeout)
+        sns = doc.get("StatusSNS") if isinstance(doc, dict) else None
+        if not isinstance(sns, dict):
+            raise ValueError("Keine Sensordaten (StatusSNS) – ist das SML-Skript in Tasmota aktiv?")
+        return {k: v for k, v in sns.items() if k != "Time"}
+
+    def read(self, variables):
+        doc = self._sensors()
+        out = {}
+        for v in variables:
+            try:
+                out[v["id"]] = extract(doc, (v.get("json_path") or "").strip(), v.get("datatype"))
+            except Exception as e:
+                out[v["id"]] = ValueError(f"{type(e).__name__}: {e}")
+        return out
+
+    def browse(self):
+        return leaves_items(self._sensors(), lambda p: {"json_path": p, "datatype": "zahl"})
+
+
+# ---------------------------------------------------------- AI-on-the-Edge
+class AiOnTheEdgePlugin(_HttpBase):
+    type_id = "aiontheedge"
+    label = "Wasser-/Gaszähler (AI-on-the-Edge, ESP32-CAM)"
+    description = ("Liest den von AI-on-the-Edge-Device erkannten Zählerstand (ESP32-CAM am Wasser-, Gas- oder "
+                   "Stromzähler) über /json. Werte mit Lesefehler werden nicht geschrieben.")
+    connection_fields = [
+        Field("host", "IP-Adresse", required=True),
+        Field("username", "Benutzer", help="Nur wenn in der Gerätekonfiguration ein Passwort gesetzt ist"),
+        Field("password", "Passwort", "password"),
+        Field("skip_errors", "Werte mit Lesefehler überspringen", "select", "ja", options=["ja", "nein"]),
+        Field("timeout", "Timeout (s)", "number", 10),
+    ]
+    FIELDS = {"value": "Zählerstand", "rate": "Verbrauch pro Minute", "raw": "Rohwert", "pre": "Vorheriger Wert"}
+    variable_fields = [
+        Field("number", "Zähler (Name in AI-on-the-Edge)", "text", "main", help="Standard: main"),
+        Field("field", "Wert", "select", "value", options=list(FIELDS)),
+    ]
+
+    def connect(self):
+        host = self.params["host"].strip()
+        self.url = (host if host.startswith("http") else f"http://{host}").rstrip("/") + "/json"
+        self.s = session({**self.params, "auth": "Basic"})
+        doc = get_json(self.s, self.url, self.timeout)
+        if not isinstance(doc, dict) or not any(isinstance(v, dict) and "value" in v for v in doc.values()):
+            raise ConnectionError("Keine AI-on-the-Edge-Antwort unter /json")
+
+    def read(self, variables):
+        doc = get_json(self.s, self.url, self.timeout)
+        skip = (self.params.get("skip_errors") or "ja") == "ja"
+        out = {}
+        for v in variables:
+            num = (v.get("number") or "main").strip()
+            entry = doc.get(num)
+            if not isinstance(entry, dict):
+                out[v["id"]] = KeyError(f"Zähler {num!r} nicht gefunden (vorhanden: {', '.join(doc)})")
+                continue
+            err = str(entry.get("error") or "no error").strip().lower()
+            if skip and err not in ("no error", ""):
+                continue  # Erkennung fehlgeschlagen -> nichts schreiben
+            raw = str(entry.get(v.get("field") or "value", "")).strip()
+            if raw in ("", "N", "NaN") or "N" in raw:
+                continue  # Ziffer nicht erkannt
+            try:
+                out[v["id"]] = float(raw)
+            except ValueError as e:
+                out[v["id"]] = e
+        return out
+
+    def browse(self):
+        doc = get_json(self.s, self.url, self.timeout)
+        items = []
+        for num, entry in doc.items():
+            if not isinstance(entry, dict):
+                continue
+            for f, label in self.FIELDS.items():
+                if f in entry:
+                    items.append({"name": f"{num}_{f}" if num != "main" else ("zaehlerstand" if f == "value" else f),
+                                  "label": f"{num}: {label}", "info": str(entry.get(f))[:40],
+                                  "params": {"number": num, "field": f}})
+        return items

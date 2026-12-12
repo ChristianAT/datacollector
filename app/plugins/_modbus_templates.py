@@ -1,0 +1,103 @@
+"""Gerätevorlagen für Modbus TCP/RTU.
+
+Adressen sind Protokoll-Adressen (0-basiert, so wie sie auf dem Bus übertragen werden).
+Beim Übernehmen werden sie an die Adressierung der Verbindung angepasst.
+Felder: (Name, Beschreibung, Registertyp, Adresse, Datentyp, Faktor, SF-Register, Ungültig-Wert, Unit-ID)
+"""
+HR, IR = "Holding Register (FC3)", "Input Register (FC4)"
+
+# SMA Sunny Boy / Tripower (SMA-Modbus, Unit-ID 3). FIX1 = 0,1, FIX2 = 0,01, FIX3 = 0,001
+_S32, _U32, _U64 = "0x80000000", "0xFFFFFFFF", "0xFFFFFFFFFFFFFFFF"
+SMA = [
+    ("ac_leistung", "AC-Leistung gesamt [W]", HR, 30775, "INT32", 1, None, _S32, 3),
+    ("ertrag_gesamt", "Gesamtertrag [Wh]", HR, 30529, "UINT32", 1, None, _U32, 3),
+    ("ertrag_tag", "Tagesertrag [Wh]", HR, 30535, "UINT32", 1, None, _U32, 3),
+    ("spannung_l1", "Netzspannung L1 [V]", HR, 30783, "UINT32", 0.01, None, _U32, 3),
+    ("spannung_l2", "Netzspannung L2 [V]", HR, 30785, "UINT32", 0.01, None, _U32, 3),
+    ("spannung_l3", "Netzspannung L3 [V]", HR, 30787, "UINT32", 0.01, None, _U32, 3),
+    ("frequenz", "Netzfrequenz [Hz]", HR, 30803, "UINT32", 0.01, None, _U32, 3),
+    ("strom_l1", "Netzstrom L1 [A]", HR, 30977, "INT32", 0.001, None, _S32, 3),
+    ("dc_a_strom", "DC-Eingang A Strom [A]", HR, 30769, "INT32", 0.001, None, _S32, 3),
+    ("dc_a_spannung", "DC-Eingang A Spannung [V]", HR, 30771, "INT32", 0.01, None, _S32, 3),
+    ("dc_a_leistung", "DC-Eingang A Leistung [W]", HR, 30773, "INT32", 1, None, _S32, 3),
+    ("dc_b_strom", "DC-Eingang B Strom [A]", HR, 30957, "INT32", 0.001, None, _S32, 3),
+    ("dc_b_spannung", "DC-Eingang B Spannung [V]", HR, 30959, "INT32", 0.01, None, _S32, 3),
+    ("dc_b_leistung", "DC-Eingang B Leistung [W]", HR, 30961, "INT32", 1, None, _S32, 3),
+    ("temperatur", "Innentemperatur [°C]", HR, 30953, "INT32", 0.1, None, _S32, 3),
+    ("status", "Zustand (307 = Ok, 455 = Warnung, 35 = Fehler, 303 = Aus)", HR, 30201, "UINT32", 1, None, _U32, 3),
+]
+
+# Fronius Symo/Primo/Gen24 – SunSpec "float" (Modell 111–113, Unit-ID 1).
+FRONIUS = [(n, l, HR, a, "FLOAT32", 1, None, None, None) for n, l, a in [
+    ("ac_strom", "AC-Strom gesamt [A]", 40071),
+    ("strom_l1", "AC-Strom L1 [A]", 40073), ("strom_l2", "AC-Strom L2 [A]", 40075), ("strom_l3", "AC-Strom L3 [A]", 40077),
+    ("spannung_l1", "Spannung L1-N [V]", 40085), ("spannung_l2", "Spannung L2-N [V]", 40087),
+    ("spannung_l3", "Spannung L3-N [V]", 40089),
+    ("ac_leistung", "AC-Leistung [W]", 40091), ("frequenz", "Netzfrequenz [Hz]", 40093),
+    ("scheinleistung", "Scheinleistung [VA]", 40095), ("blindleistung", "Blindleistung [var]", 40097),
+    ("leistungsfaktor", "Leistungsfaktor [%]", 40099), ("ertrag_gesamt", "Gesamtertrag [Wh]", 40101),
+    ("dc_strom", "DC-Strom [A]", 40103), ("dc_spannung", "DC-Spannung [V]", 40105), ("dc_leistung", "DC-Leistung [W]", 40107),
+    ("temperatur", "Temperatur Gehäuse [°C]", 40109),
+]] + [("status", "Betriebszustand (SunSpec: 4 = Einspeisung)", HR, 40117, "UINT16", 1, None, "0xFFFF", None)]
+
+# SolarEdge und andere SunSpec-Wechselrichter mit Integer + Skalierungsfaktor (Modell 101–103, Unit-ID 1).
+_I16, _U16 = "0x8000", "0xFFFF"
+SUNSPEC_INT = [
+    ("ac_strom", "AC-Strom gesamt [A]", HR, 40071, "UINT16", 1, 40075, _U16, None),
+    ("strom_l1", "AC-Strom L1 [A]", HR, 40072, "UINT16", 1, 40075, _U16, None),
+    ("strom_l2", "AC-Strom L2 [A]", HR, 40073, "UINT16", 1, 40075, _U16, None),
+    ("strom_l3", "AC-Strom L3 [A]", HR, 40074, "UINT16", 1, 40075, _U16, None),
+    ("spannung_l1", "Spannung L1-N [V]", HR, 40079, "UINT16", 1, 40082, _U16, None),
+    ("spannung_l2", "Spannung L2-N [V]", HR, 40080, "UINT16", 1, 40082, _U16, None),
+    ("spannung_l3", "Spannung L3-N [V]", HR, 40081, "UINT16", 1, 40082, _U16, None),
+    ("ac_leistung", "AC-Leistung [W]", HR, 40083, "INT16", 1, 40084, _I16, None),
+    ("frequenz", "Netzfrequenz [Hz]", HR, 40085, "UINT16", 1, 40086, _U16, None),
+    ("scheinleistung", "Scheinleistung [VA]", HR, 40087, "INT16", 1, 40088, _I16, None),
+    ("blindleistung", "Blindleistung [var]", HR, 40089, "INT16", 1, 40090, _I16, None),
+    ("leistungsfaktor", "Leistungsfaktor [%]", HR, 40091, "INT16", 1, 40092, _I16, None),
+    ("ertrag_gesamt", "Gesamtertrag [Wh]", HR, 40093, "UINT32", 1, 40095, None, None),
+    ("dc_strom", "DC-Strom [A]", HR, 40096, "UINT16", 1, 40097, _U16, None),
+    ("dc_spannung", "DC-Spannung [V]", HR, 40098, "UINT16", 1, 40099, _U16, None),
+    ("dc_leistung", "DC-Leistung [W]", HR, 40100, "INT16", 1, 40101, _I16, None),
+    ("temperatur", "Kühlkörpertemperatur [°C]", HR, 40103, "INT16", 1, 40106, _I16, None),
+    ("status", "Betriebszustand (4 = Einspeisung)", HR, 40107, "UINT16", 1, None, _U16, None),
+]
+
+# Eastron SDM630 / SDM120 / SDM72 (meist RS485, Input-Register, FLOAT32).
+SDM = [(n, l, IR, a, "FLOAT32", 1, None, None, None) for n, l, a in [
+    ("spannung_l1", "Spannung L1 [V]", 0), ("spannung_l2", "Spannung L2 [V]", 2), ("spannung_l3", "Spannung L3 [V]", 4),
+    ("strom_l1", "Strom L1 [A]", 6), ("strom_l2", "Strom L2 [A]", 8), ("strom_l3", "Strom L3 [A]", 10),
+    ("leistung_l1", "Leistung L1 [W]", 12), ("leistung_l2", "Leistung L2 [W]", 14), ("leistung_l3", "Leistung L3 [W]", 16),
+    ("leistung", "Leistung gesamt [W]", 52), ("frequenz", "Frequenz [Hz]", 70),
+    ("bezug_kwh", "Bezug gesamt [kWh]", 72), ("einspeisung_kwh", "Einspeisung gesamt [kWh]", 74),
+    ("energie_kwh", "Energie gesamt [kWh]", 342),
+]]
+
+TEMPLATES = {
+    "SMA Wechselrichter (Unit-ID 3)": SMA,
+    "Fronius (SunSpec Float)": FRONIUS,
+    "SolarEdge / SunSpec Int+SF": SUNSPEC_INT,
+    "Eastron SDM630/SDM120/SDM72 Zähler": SDM,
+}
+NONE = "keine"
+
+
+def browse_items(name: str, address_base: str):
+    if not name or name == NONE:
+        raise ValueError("Modbus-Geräte können nicht durchsucht werden. Bitte in der Verbindung eine Gerätevorlage wählen.")
+    rows = TEMPLATES.get(name)
+    if rows is None:
+        raise ValueError(f"Unbekannte Vorlage {name}")
+    off = 1 if address_base == "1-basiert" else 0
+    items = []
+    for n, label, rtype, addr, dtype, scale, sf, invalid, unit in rows:
+        params = {"register_type": rtype, "address": addr + off, "datatype": dtype}
+        if sf is not None:
+            params["sf_address"] = sf + off
+        if invalid:
+            params["invalid"] = invalid
+        if unit:
+            params["unit_id"] = unit
+        info = f"{dtype} @ {addr + off}" + (f" × {scale:g}" if scale != 1 else "") + (" + SF" if sf else "")
+        items.append({"name": n, "label": label, "info": info, "params": params, "scale": scale})
+    return items

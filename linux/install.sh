@@ -32,6 +32,7 @@ esac
 
 echo "==> Benutzer und Ordner"
 id "$SERVICE_USER" >/dev/null 2>&1 || useradd --system --home "$DATA_DIR" --shell /usr/sbin/nologin "$SERVICE_USER"
+getent group dialout >/dev/null && usermod -aG dialout "$SERVICE_USER"  # USB-Lesekopf / RS485-Adapter
 mkdir -p "$INSTALL_DIR" "$DATA_DIR"
 
 echo "==> Programm herunterladen ($REPO@$BRANCH)"

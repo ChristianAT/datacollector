@@ -341,7 +341,7 @@ def main():
             ok_gui = False
         drivers = {}
         for mod in ("pymssql", "pymysql", "psycopg", "s7commplus", "s7", "pymodbus", "paho.mqtt.client", "influxdb_client", "asyncua.sync",
-                    "win32serviceutil", "servicemanager", "apprise", "requests", "requests.auth"):
+                    "win32serviceutil", "servicemanager", "apprise", "requests", "requests.auth", "pysnmp.hlapi.v3arch.asyncio", "smllib", "serial", "serial.urlhandler.protocol_socket"):
             try:
                 __import__(mod)
                 drivers[mod] = "ok"
@@ -361,7 +361,8 @@ def main():
         server.should_exit = True
         thread.join(10)
         need = {"s7plus", "s7putget", "modbus_tcp", "mqtt", "opcua", "simulator", "mssql", "mariadb", "postgres",
-                "http_json", "shelly", "tasmota", "homeassistant", "ipsymcon"}
+                "http_json", "shelly", "tasmota", "homeassistant", "ipsymcon",
+                "modbus_rtu", "snmp", "sml_d0", "tasmota_meter", "aiontheedge"}
         return 0 if need <= set(plugins) and len(ttypes) == 4 and ok_ui and ok_gui and ok_drivers else 2
 
     if args.no_window:
