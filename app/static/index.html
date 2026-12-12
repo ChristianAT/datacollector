@@ -33,11 +33,11 @@
       <h2>InfluxDB-Ziel</h2>
       <p class="muted">InfluxDB 2.x: URL, Organisation, Bucket und API-Token.<br>
         InfluxDB 1.8: Token als <code>benutzer:passwort</code>, Bucket als <code>datenbank/autogen</code>, Organisation leer.</p>
-      <form id="influxForm">
+      <form id="influxForm" autocomplete="off">
         <label>URL <input name="url" placeholder="http://192.168.1.10:8086" required></label>
         <label>Organisation <input name="org"></label>
-        <label>Bucket <input name="bucket" required></label>
-        <label>Token <input name="token" type="password" autocomplete="off"></label>
+        <label>Bucket <input name="bucket" required autocomplete="off" data-lpignore="true"></label>
+        <label>Token <input name="token" type="password" autocomplete="new-password" data-lpignore="true" data-1p-ignore spellcheck="false"><span class="help">Leer lassen bzw. ******** stehen lassen = gespeicherten Token behalten</span></label>
         <label>Sendeintervall (s) <input name="flush_interval_s" type="number" step="0.5" value="2"></label>
         <div class="row">
           <button type="submit" class="primary">Speichern</button>

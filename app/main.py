@@ -279,8 +279,9 @@ def get_influx():
 
 
 def _influx_cfg(cfg: InfluxIn):
-    d = cfg.model_dump()
-    if d["token"] == SECRET:
+    d = {k: (v.strip() if isinstance(v, str) else v) for k, v in cfg.model_dump().items()}
+    d["url"] = d["url"].rstrip("/")
+    if d["token"] in (SECRET, ""):
         d["token"] = (store.get_setting("influx", {}) or {}).get("token", "")
     return d
 
@@ -296,7 +297,7 @@ async def test_influx(cfg: InfluxIn):
     try:
         return {"ok": True, **(await run_in_threadpool(writer.test, _influx_cfg(cfg)))}
     except Exception as e:
-        return {"ok": False, "error": str(e).splitlines()[0][:400]}
+        return {"ok": False, "error": str(e).splitlines()[0][:600]}
 
 
 @app.get("/api/export")
