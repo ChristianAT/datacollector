@@ -150,6 +150,27 @@ Image neu bauen, fertig – Formulare in der WebUI entstehen automatisch aus `co
 * [pymssql](https://pypi.org/project/pymssql/), [PyMySQL](https://pypi.org/project/PyMySQL/), [psycopg 3](https://pypi.org/project/psycopg/) (SQL)
 * [influxdb-client](https://pypi.org/project/influxdb-client/) (InfluxDB 2.x; 1.8 über Kompatibilitäts-API)
 
+## Raspberry Pi / Linux
+
+Voraussetzung: **Raspberry Pi OS 64-Bit** (Bookworm oder neuer, Pi 3/4/5) bzw. Debian/Ubuntu mit Python ≥ 3.11.
+
+**Variante A – ohne Docker (empfohlen auf dem Pi):**
+```
+curl -fsSL https://raw.githubusercontent.com/badfrog18/datacollector/main/linux/install.sh | sudo bash
+```
+* installiert nach `/opt/datacollector`, Daten in `/var/lib/datacollector`, läuft als systemd-Dienst `datacollector` unter eigenem Benutzer
+* WebUI: `http://<pi-ip>:8090`
+* Einstellungen (Port, Zeitzone, WebUI-Passwort): `/etc/default/datacollector`, danach `sudo systemctl restart datacollector`
+* **Update:** denselben Befehl erneut ausführen (Konfiguration bleibt erhalten)
+* Log: `journalctl -u datacollector -f`; Deinstallation: `sudo bash /opt/datacollector/uninstall.sh`
+
+**Variante B – mit Docker:** Das Image `ghcr.io/badfrog18/datacollector:latest` gibt es auch für arm64:
+```
+docker run -d --name datacollector --restart unless-stopped -p 8090:8080 -v /opt/datacollector-data:/data ghcr.io/badfrog18/datacollector:latest
+```
+
+32-Bit-Systeme (armv7) werden nicht offiziell unterstützt, weil dort für einige Datenbanktreiber keine fertigen Pakete existieren.
+
 ## Windows-11-Programm (ohne Docker)
 
 `Datencollector.exe` ist dasselbe Programm als eigenes Windows-Fenster – kein Browser, kein Docker.
