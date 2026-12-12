@@ -2,7 +2,7 @@
 
 Docker-Container für Unraid: liest Werte aus Geräten und schreibt sie in eine oder mehrere Datenbanken.
 
-* **Quellen (Verbindungen):** Siemens S7 (S7CommPlus), Siemens S7 (PUT/GET), Modbus TCP, MQTT, OPC UA, SQL-Abfragen (MSSQL/MariaDB/PostgreSQL), Simulator
+* **Quellen (Verbindungen):** Siemens S7 (S7CommPlus), Siemens S7 (PUT/GET), Modbus TCP, MQTT, OPC UA, HTTP/REST (JSON), Shelly, Tasmota, Home Assistant, IP-Symcon, SQL-Abfragen (MSSQL/MariaDB/PostgreSQL), Simulator
 * **Ziele (Datenbanken):** InfluxDB 2.x, Microsoft SQL Server, MariaDB/MySQL, PostgreSQL – pro Verbindung auswählbar
 Alles wird über die Weboberfläche eingerichtet: Verbindung anlegen, Variablen wählen, starten.
 
@@ -105,6 +105,36 @@ Hinweis: Alle Zahlen werden als Float nach InfluxDB geschrieben, damit es keine 
 * Security: `None` oder `Basic256Sha256` / `Aes128_Sha256_RsaOaep` / `Aes256_Sha256_RsaPss` mit *Sign* bzw. *SignAndEncrypt*; Benutzer/Passwort oder anonym.
 * Bei Security ≠ None erzeugt der Collector ein eigenes Client-Zertifikat (`/data/opcua/client_cert.der`, unter Windows im Datenordner). Viele Server (z. B. S7-1500, KEPServer) lehnen es beim ersten Mal ab – dann im Server unter „abgelehnte Zertifikate“ als vertrauenswürdig markieren.
 * Alle Werte einer Verbindung werden in einer Anfrage gelesen; einzelne fehlerhafte Knoten (z. B. `BadNodeIdUnknown`) blockieren die anderen nicht.
+
+## HTTP/REST (JSON)
+
+Universeller Adapter für alles, was Werte als JSON über HTTP liefert (Wechselrichter-APIs, Wallboxen, eigene Skripte).
+* **Basis-URL**, z. B. `http://192.168.178.30/api/v1/data`; Methode GET oder POST (mit Body); Anmeldung keine/Basic/Digest/Bearer-Token; zusätzliche Header (z. B. `X-Api-Key: …`).
+* Pro Variable: optionaler **Pfad** (wird an die Basis-URL angehängt oder ist eine eigene volle URL) und **JSON-Pfad** wie `data.power` oder `sensors[0].value`. Liefert die URL nur eine Zahl (kein JSON), JSON-Pfad leer lassen.
+* Jede verschiedene URL wird pro Zyklus nur einmal abgerufen. **Variablen suchen** listet alle Werte der Basis-URL.
+
+## Shelly
+
+* Nur IP-Adresse eintragen, die Generation wird automatisch erkannt (Gen1 über `/status`, Gen2/Gen3/Gen4 über `/rpc/Shelly.GetStatus`).
+* Mit Passwortschutz: Gen1 Benutzer + Passwort wie im Gerät, Gen2+ nur das Passwort (Benutzer ist immer `admin`, Digest-Anmeldung).
+* Werte z. B. `switch:0.apower`, `switch:0.aenergy.total`, `em:0.total_act_power` (Gen2+) oder `meters[0].power`, `relays[0].ison` (Gen1). Am einfachsten über **Variablen suchen**.
+
+## Tasmota
+
+* IP-Adresse; Benutzer/Passwort nur, wenn in Tasmota ein Web-Passwort gesetzt ist (Benutzer Standard `admin`).
+* Gelesen wird `Status 0`; Werte z. B. `StatusSNS.ENERGY.Power`, `StatusSNS.ENERGY.Total`, `StatusSTS.POWER` (ON/OFF wird zu 1/0).
+
+## Home Assistant
+
+* URL, z. B. `http://192.168.178.60:8123`, und ein **Langzeit-Zugriffstoken** (in Home Assistant: Profil → Sicherheit → Langlebige Zugriffstoken).
+* Variable = Entität (`sensor.pv_leistung`), optional ein Attribut (`current_temperature`). Zustände `unavailable`/`unknown` werden übersprungen (nichts geschrieben), `on`/`off` wird zu 1/0.
+* Alle Entitäten werden pro Zyklus mit einer Anfrage gelesen. **Variablen suchen** listet alle Entitäten mit aktuellem Wert.
+
+## IP-Symcon
+
+* URL mit Port, z. B. `http://192.168.178.40:3777`. Anmeldung über die JSON-RPC-API: Benutzer = **Lizenz-E-Mail**, Passwort = **Fernzugriff-Passwort** (Kern-Instanzen → Fernzugriff).
+* Variable = Objekt-ID (z. B. `12345`). Alle Variablen werden gesammelt in einer Anfrage gelesen.
+* **Variablen suchen** listet alle Variablen mit Ort im Objektbaum (max. 2000); mit „Suchen ab Objekt-ID“ nur unterhalb einer Kategorie.
 
 ## SQL als Quelle
 

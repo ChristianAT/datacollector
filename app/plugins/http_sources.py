@@ -1,0 +1,346 @@
+"""HTTP-basierte Quellen: HTTP/REST (JSON), Shelly, Tasmota, Home Assistant, IP-Symcon."""
+from __future__ import annotations
+
+from urllib.parse import quote, urljoin
+
+from .base import ConnectionPlugin, Field
+from ._http import extract, get_json, leaves_items, session
+
+DTYPES = ["auto", "zahl", "bool", "text"]
+
+
+class _HttpBase(ConnectionPlugin):
+    supports_browse = True
+
+    def __init__(self, params):
+        super().__init__(params)
+        self.s = None
+
+    @property
+    def timeout(self):
+        return float(self.params.get("timeout") or 5)
+
+    def disconnect(self):
+        if self.s is not None:
+            self.s.close()
+            self.s = None
+
+
+# ------------------------------------------------------------------ HTTP/REST
+class HttpJsonPlugin(_HttpBase):
+    type_id = "http_json"
+    label = "HTTP/REST (JSON)"
+    description = ("Universeller Adapter: ruft eine URL ab und liest Werte per JSON-Pfad. "
+                   "Pro Zyklus wird jede verschiedene URL nur einmal abgefragt.")
+    connection_fields = [
+        Field("base_url", "Basis-URL", required=True, help="z. B. http://192.168.178.30/api/v1/data"),
+        Field("method", "Methode", "select", "GET", options=["GET", "POST"]),
+        Field("body", "Body (bei POST)", "textarea"),
+        Field("auth", "Anmeldung", "select", "keine", options=["keine", "Basic", "Digest", "Bearer-Token"]),
+        Field("username", "Benutzer"),
+        Field("password", "Passwort", "password"),
+        Field("token", "Token", "password"),
+        Field("headers", "Zusätzliche Header", "textarea", help="Eine Zeile pro Header, z. B. X-Api-Key: abc"),
+        Field("verify_tls", "TLS-Zertifikat prüfen", "select", "ja", options=["ja", "nein"]),
+        Field("timeout", "Timeout (s)", "number", 5),
+    ]
+    variable_fields = [
+        Field("path", "Pfad (optional)", help="Wird an die Basis-URL angehängt, z. B. /status. Leer = Basis-URL"),
+        Field("json_path", "JSON-Pfad", help="z. B. data.power oder sensors[0].value. Leer = ganze Antwort"),
+        Field("datatype", "Datentyp", "select", "auto", options=DTYPES),
+    ]
+
+    def connect(self):
+        self.s = session(self.params)
+        get_json(self.s, self.params["base_url"].strip(), self.timeout, self.params.get("method") or "GET",
+                 self.params.get("body"))
+
+    def _url(self, path):
+        base = self.params["base_url"].strip()
+        if not path:
+            return base
+        if path.startswith("http"):
+            return path
+        return base.rstrip("/") + "/" + path.lstrip("/")
+
+    def read(self, variables):
+        out, cache = {}, {}
+        for v in variables:
+            url = self._url((v.get("path") or "").strip())
+            try:
+                if url not in cache:
+                    try:
+                        cache[url] = get_json(self.s, url, self.timeout, self.params.get("method") or "GET",
+                                              self.params.get("body"))
+                    except Exception as e:
+                        cache[url] = e
+                doc = cache[url]
+                if isinstance(doc, Exception):
+                    raise doc
+                out[v["id"]] = extract(doc, (v.get("json_path") or "").strip(), v.get("datatype"))
+            except Exception as e:
+                out[v["id"]] = e
+        if cache and all(isinstance(d, Exception) for d in cache.values()):
+            raise ConnectionError(f"Keine URL erreichbar: {next(iter(cache.values()))}")
+        return out
+
+    def browse(self):
+        doc = get_json(self.s, self.params["base_url"].strip(), self.timeout, self.params.get("method") or "GET",
+                       self.params.get("body"))
+        return leaves_items(doc, lambda p: {"path": "", "json_path": p, "datatype": "auto"})
+
+
+# ---------------------------------------------------------------------- Shelly
+class ShellyPlugin(_HttpBase):
+    type_id = "shelly"
+    label = "Shelly"
+    description = ("Shelly-Geräte direkt im Netzwerk (Gen1 über /status, Gen2/Gen3/Gen4 über RPC). "
+                   "Variablen suchen listet alle Messwerte, z. B. switch:0.apower oder emeters[0].power.")
+    connection_fields = [
+        Field("host", "IP-Adresse", required=True),
+        Field("generation", "Generation", "select", "automatisch", options=["automatisch", "Gen1", "Gen2+"]),
+        Field("username", "Benutzer", help="Gen2+: immer 'admin'. Leer = kein Passwortschutz"),
+        Field("password", "Passwort", "password"),
+        Field("timeout", "Timeout (s)", "number", 5),
+    ]
+    variable_fields = [
+        Field("json_path", "Wert", required=True, help="z. B. switch:0.apower, em:0.total_act_power, meters[0].power"),
+        Field("datatype", "Datentyp", "select", "auto", options=DTYPES),
+    ]
+
+    def connect(self):
+        p = self.params
+        gen = p.get("generation") or "automatisch"
+        base = f"http://{p['host'].strip()}"
+        if gen == "automatisch":
+            import requests
+            info = requests.get(base + "/shelly", timeout=self.timeout).json()
+            gen = "Gen2+" if info.get("gen", 1) >= 2 else "Gen1"
+        self.gen = gen
+        self.url = base + ("/rpc/Shelly.GetStatus" if gen == "Gen2+" else "/status")
+        self.s = session(p, "Digest" if gen == "Gen2+" else "Basic")
+        if gen == "Gen2+" and not p.get("username") and p.get("password"):
+            from requests.auth import HTTPDigestAuth
+            self.s.auth = HTTPDigestAuth("admin", p["password"])
+        get_json(self.s, self.url, self.timeout)
+
+    def _status(self):
+        return get_json(self.s, self.url, self.timeout)
+
+    def read(self, variables):
+        doc = self._status()
+        out = {}
+        for v in variables:
+            try:
+                out[v["id"]] = extract(doc, (v.get("json_path") or "").strip(), v.get("datatype"))
+            except Exception as e:
+                out[v["id"]] = ValueError(f"{type(e).__name__}: {e}")
+        return out
+
+    def browse(self):
+        return leaves_items(self._status(), lambda p: {"json_path": p, "datatype": "auto"})
+
+    def info(self):
+        return {"generation": self.gen}
+
+
+# --------------------------------------------------------------------- Tasmota
+class TasmotaPlugin(_HttpBase):
+    type_id = "tasmota"
+    label = "Tasmota"
+    description = "Tasmota-Geräte über HTTP (Status 0). Z. B. StatusSNS.ENERGY.Power oder StatusSNS.DS18B20.Temperature."
+    connection_fields = [
+        Field("host", "IP-Adresse", required=True),
+        Field("username", "Benutzer", help="Nur wenn ein Web-Passwort gesetzt ist (Standard: admin)"),
+        Field("password", "Passwort", "password"),
+        Field("timeout", "Timeout (s)", "number", 5),
+    ]
+    variable_fields = [
+        Field("json_path", "Wert", required=True, help="z. B. StatusSNS.ENERGY.Power, StatusSTS.POWER"),
+        Field("datatype", "Datentyp", "select", "auto", options=DTYPES),
+    ]
+
+    def connect(self):
+        p = self.params
+        q = "cmnd=Status%200"
+        if p.get("password"):
+            q = f"user={quote(p.get('username') or 'admin')}&password={quote(p['password'])}&" + q
+        self.url = f"http://{p['host'].strip()}/cm?{q}"
+        import requests
+        self.s = requests.Session()
+        doc = get_json(self.s, self.url, self.timeout)
+        if isinstance(doc, dict) and doc.get("WARNING"):
+            raise PermissionError(f"Tasmota: {doc['WARNING']}")
+
+    def read(self, variables):
+        doc = get_json(self.s, self.url, self.timeout)
+        out = {}
+        for v in variables:
+            try:
+                out[v["id"]] = extract(doc, (v.get("json_path") or "").strip(), v.get("datatype"))
+            except Exception as e:
+                out[v["id"]] = ValueError(f"{type(e).__name__}: {e}")
+        return out
+
+    def browse(self):
+        return leaves_items(get_json(self.s, self.url, self.timeout), lambda p: {"json_path": p, "datatype": "auto"})
+
+
+# -------------------------------------------------------------- Home Assistant
+class HomeAssistantPlugin(_HttpBase):
+    type_id = "homeassistant"
+    label = "Home Assistant"
+    description = ("Liest Zustände und Attribute beliebiger Entitäten über die REST-API "
+                   "(Langzeit-Zugriffstoken im HA-Profil unter 'Sicherheit' erstellen).")
+    connection_fields = [
+        Field("url", "Home-Assistant-URL", required=True, help="z. B. http://192.168.178.60:8123"),
+        Field("token", "Langzeit-Zugriffstoken", "password", required=True),
+        Field("verify_tls", "TLS-Zertifikat prüfen", "select", "ja", options=["ja", "nein"]),
+        Field("timeout", "Timeout (s)", "number", 10),
+    ]
+    variable_fields = [
+        Field("entity_id", "Entität", required=True, help="z. B. sensor.pv_leistung"),
+        Field("attribute", "Attribut (optional)", help="Leer = Zustand (state). Sonst z. B. temperature, current_position"),
+        Field("datatype", "Datentyp", "select", "auto", options=DTYPES),
+    ]
+
+    def connect(self):
+        self.s = session({**self.params, "auth": "Bearer-Token"})
+        self.base = self.params["url"].strip().rstrip("/")
+        r = get_json(self.s, self.base + "/api/", self.timeout)
+        if not (isinstance(r, dict) and "message" in r):
+            raise ConnectionError("Keine Home-Assistant-API unter dieser URL")
+
+    def _states(self):
+        return {e["entity_id"]: e for e in get_json(self.s, self.base + "/api/states", self.timeout)}
+
+    def read(self, variables):
+        states = self._states()
+        out = {}
+        for v in variables:
+            eid = (v.get("entity_id") or "").strip()
+            e = states.get(eid)
+            if e is None:
+                out[v["id"]] = KeyError(f"Entität {eid} nicht gefunden")
+                continue
+            attr = (v.get("attribute") or "").strip()
+            val = e.get("attributes", {}).get(attr) if attr else e.get("state")
+            if val in (None, "unavailable", "unknown"):
+                continue  # kein gültiger Wert -> nichts schreiben
+            try:
+                out[v["id"]] = extract(val, "", v.get("datatype")) if not isinstance(val, (dict, list)) else str(val)
+            except Exception as e2:
+                out[v["id"]] = e2
+        return out
+
+    def browse(self):
+        items = []
+        for eid, e in sorted(self._states().items()):
+            name = e.get("attributes", {}).get("friendly_name", "")
+            unit = e.get("attributes", {}).get("unit_of_measurement", "")
+            items.append({"name": eid.replace(".", "_"), "label": f"{eid}  ({name})" if name else eid,
+                          "info": f"{e.get('state')} {unit}".strip()[:40],
+                          "params": {"entity_id": eid, "attribute": "", "datatype": "auto"}})
+        return items[:3000]
+
+
+# ------------------------------------------------------------------- IP-Symcon
+class IpSymconPlugin(_HttpBase):
+    type_id = "ipsymcon"
+    label = "IP-Symcon"
+    description = ("Liest Variablen über die JSON-RPC-API von IP-Symcon (Port 3777). Anmeldung: "
+                   "Lizenz-E-Mail + Fernzugriff-Passwort (Kern-Instanzen → Fernzugriff).")
+    connection_fields = [
+        Field("url", "IP-Symcon-URL", required=True, help="z. B. http://192.168.178.40:3777"),
+        Field("username", "Benutzer (Lizenz-E-Mail)", required=True),
+        Field("password", "Fernzugriff-Passwort", "password", required=True),
+        Field("browse_root", "Suchen ab Objekt-ID", "number", 0, help="0 = ganzer Objektbaum"),
+        Field("timeout", "Timeout (s)", "number", 5),
+    ]
+    variable_fields = [
+        Field("var_id", "Variablen-ID", "number", required=True, help="Objekt-ID der Variable, z. B. 12345"),
+        Field("datatype", "Datentyp", "select", "auto", options=DTYPES),
+    ]
+
+    def connect(self):
+        self.s = session({**self.params, "auth": "Basic"})
+        self.api = self.params["url"].strip().rstrip("/") + "/api/"
+        self._n = 0
+        self.rpc("IPS_GetKernelVersion")
+
+    def rpc(self, method, *params):
+        self._n += 1
+        r = self.s.post(self.api, json={"jsonrpc": "2.0", "method": method, "params": list(params), "id": self._n},
+                        timeout=self.timeout)
+        if r.status_code == 401:
+            raise PermissionError("IP-Symcon: Anmeldung abgelehnt (E-Mail/Fernzugriff-Passwort prüfen)")
+        r.raise_for_status()
+        d = r.json()
+        if d.get("error"):
+            raise RuntimeError(f"IP-Symcon: {d['error'].get('message', d['error'])}")
+        return d.get("result")
+
+    def rpc_batch(self, calls):
+        """Mehrere Aufrufe in einer Anfrage (JSON-RPC-Batch); Fallback einzeln."""
+        payload = [{"jsonrpc": "2.0", "method": m, "params": list(p), "id": i} for i, (m, p) in enumerate(calls)]
+        try:
+            r = self.s.post(self.api, json=payload, timeout=self.timeout)
+            r.raise_for_status()
+            d = r.json()
+            if isinstance(d, list):
+                by_id = {x.get("id"): x for x in d}
+                return [by_id.get(i, {}) for i in range(len(calls))]
+        except Exception:
+            pass
+        out = []
+        for m, p in calls:
+            try:
+                out.append({"result": self.rpc(m, *p)})
+            except Exception as e:
+                out.append({"error": {"message": str(e)}})
+        return out
+
+    def read(self, variables):
+        out, calls, vids = {}, [], []
+        for v in variables:
+            try:
+                calls.append(("GetValue", [int(v["var_id"])]))
+                vids.append((v["id"], v.get("datatype")))
+            except Exception:
+                out[v["id"]] = ValueError("Variablen-ID fehlt/ungültig")
+        if not calls:
+            return out
+        for (vid, dtype), res in zip(vids, self.rpc_batch(calls)):
+            if "error" in res and res["error"]:
+                out[vid] = RuntimeError(res["error"].get("message", res["error"]))
+            else:
+                try:
+                    out[vid] = extract(res.get("result"), "", dtype)
+                except Exception as e:
+                    out[vid] = e
+        return out
+
+    def browse(self):
+        root = int(self.params.get("browse_root") or 0)
+        ids = self.rpc("IPS_GetVariableList") or []
+        if root:
+            below = set(self._children(root))
+            ids = [i for i in ids if i in below]
+        ids = ids[:2000]
+        locs = self.rpc_batch([("IPS_GetLocation", [i]) for i in ids])
+        vals = self.rpc_batch([("GetValue", [i]) for i in ids])
+        items = []
+        for i, l, val in zip(ids, locs, vals):
+            loc = l.get("result") or str(i)
+            items.append({"name": loc.split("\\")[-1] if loc else str(i), "label": f"{loc}  [{i}]",
+                          "info": str(val.get("result"))[:40], "params": {"var_id": i, "datatype": "auto"}})
+        return sorted(items, key=lambda x: x["label"])
+
+    def _children(self, oid, depth=0):
+        if depth > 10:
+            return []
+        out = []
+        for c in self.rpc("IPS_GetChildrenIDs", oid) or []:
+            out.append(c)
+            out.extend(self._children(c, depth + 1))
+        return out

@@ -84,6 +84,7 @@ class Worker:
 
     def _run(self):
         backoff = 2
+        read_backoff = 2
         interval = max(0.1, float(self.conn.get("interval_s") or 5))
         while not self._stop.is_set():
             if self.plugin is None:
@@ -102,9 +103,13 @@ class Worker:
                 self._cycle()
             except Exception as e:
                 self.state.update(state="fehler", error=f"Lesen: {e}")
-                log.warning("[%s] Lesefehler, verbinde neu: %s", self.conn["name"], e)
+                log.warning("[%s] Lesefehler, verbinde in %ss neu: %s", self.conn["name"], read_backoff, e)
                 self._disconnect()
+                # Pause, sonst wird das Gerät bei dauerhaftem Lesefehler im Dauerfeuer abgefragt
+                self._stop.wait(max(interval, read_backoff))
+                read_backoff = min(read_backoff * 2, 60)
                 continue
+            read_backoff = 2
             elapsed = time.monotonic() - t0
             self.state["read_ms"] = round(elapsed * 1000, 1)
             self._stop.wait(max(0.0, interval - elapsed))
