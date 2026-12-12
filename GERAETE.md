@@ -1,6 +1,6 @@
 # Unterstützte Geräte und Verbindungen
 
-Stand: v0.19.0 (Dezember 2026). Diese Liste zeigt, welche Geräte der Datencollector lesen kann, über welche Schnittstelle und wie weit das geprüft ist.
+Stand: v0.19.1 (Dezember 2026). Diese Liste zeigt, welche Geräte der Datencollector lesen kann, über welche Schnittstelle und wie weit das geprüft ist.
 
 **Teststand**
 * ✅ **Echt im Einsatz:** im eigenen Betrieb an echter Hardware bzw. echtem Dienst bestätigt.
@@ -18,7 +18,7 @@ Wer ein Gerät erfolgreich (oder erfolglos) betreibt: bitte als Issue melden, da
 | Jede Modbus-TCP-Steuerung bzw. jedes Modbus-TCP-Gerät | Modbus TCP | TCP 502 | 🧪 |
 | Jedes Modbus-RTU-Gerät | Modbus RTU (RS485) | USB-RS485-Adapter oder RS485-zu-TCP | 🧪 |
 | OPC-UA-Server (SPS, Leitsysteme, Gateways) | OPC UA | TCP 4840, None/Sign/SignAndEncrypt | 🧪 |
-| Netzwerkgeräte, USV, Drucker, Switches | SNMP v1/v2c/v3 | UDP 161 | 🧪 |
+| Netzwerkgeräte (Router, Switches, z. B. UniFi), NAS (Synology), USV, Drucker | SNMP v1/v2c/v3 mit automatischer Erkennung (Ports, Datenrate, CPU, RAM, Temperaturen, USV) | UDP 161 | 🧪 (gegen Net-SNMP) |
 
 ## Gebäudeautomation
 

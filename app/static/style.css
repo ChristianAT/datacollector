@@ -26,6 +26,7 @@ th{font-size:12px;color:var(--muted);font-weight:500}td.val{font-variant-numeric
 .result{white-space:pre-wrap;background:var(--bg);padding:8px;border-radius:6px;max-height:300px;overflow:auto;font-size:12px}.result:empty{display:none}
 .verr{color:var(--err);font-size:12px}
 .browseList{max-height:400px;overflow:auto;font-family:ui-monospace,monospace;font-size:12px}
+.browseList .bgroup{font-family:var(--font,inherit);font-weight:600;font-size:13px;margin:10px 0 4px;color:var(--fg)}
 .browseList label{flex-direction:row;gap:6px;margin:0;color:var(--fg)}
 dialog{border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--fg);width:min(640px,95vw)}
 dialog::backdrop{background:#0006}code{font-size:12px}

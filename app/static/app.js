@@ -371,11 +371,14 @@ async function doBrowse(c, box, btn) {
   const card = $(".browse", box); card.classList.remove("hidden");
   const key = it => JSON.stringify(it.params);
   const pkeys = Object.keys(r.items[0]?.params || {});
-  const have = new Set(c.variables.map(v => key({params: Object.fromEntries(pkeys.map(k => [k, v.params[k] ?? (k === "datatype" ? "auto" : "")]))})));
+  const have = new Set(c.variables.map(v => key({params: Object.fromEntries(pkeys.map(k => [k, v.params[k] ?? (k === "datatype" ? "auto" : k === "rate" ? "Wert" : "")]))})));
   const render = () => {
     const q = $(".browseFilter", card).value.toLowerCase();
-    $(".browseList", card).innerHTML = r.items.map((i, n) => [i, n]).filter(([i]) => !q || i.label.toLowerCase().includes(q)).slice(0, 3000).map(([i, n]) =>
-      `<label><input type="checkbox" value="${n}"${have.has(key(i)) ? " disabled" : ""}> ${esc(i.label)} <span class="muted">${esc(i.info)}</span></label>`).join("");
+    let grp = null;
+    $(".browseList", card).innerHTML = r.items.map((i, n) => [i, n]).filter(([i]) => !q || i.label.toLowerCase().includes(q) || (i.group || "").toLowerCase().includes(q)).slice(0, 3000).map(([i, n]) => {
+      const head = i.group && i.group !== grp ? `<div class="bgroup">${esc(grp = i.group)}</div>` : "";
+      return head + `<label><input type="checkbox" value="${n}"${have.has(key(i)) ? " disabled" : ""}> ${esc(i.label)} <span class="muted">${esc(i.info)}</span></label>`;
+    }).join("");
   };
   $(".browseFilter", card).oninput = render; render();
   $(".browseAdd", card).onclick = async () => {

@@ -311,7 +311,12 @@ Universeller Adapter für alles, was Werte als JSON über HTTP liefert (Wechselr
 
 * v1, v2c (Community) und v3 (Benutzer, SHA/SHA-256/SHA-512/MD5, AES/DES).
 * Variable = OID, z. B. `1.3.6.1.2.1.1.3.0` (Laufzeit), `1.3.6.1.2.1.2.2.1.10.1` (empfangene Bytes Port 1), USV-MIB: `1.3.6.1.2.1.33.1.2.4.0` (Akkuladung %).
-* **Variablen suchen** durchläuft den Baum ab „Suchen ab OID“ (max. 3000 Werte).
+* **Variablen suchen** (Standard „Erkannte Messwerte“) liest das Gerät aus und zeigt nur brauchbare Werte, nach Gruppen sortiert und filterbar:
+  * **System:** Laufzeit, Name, Beschreibung; bei Linux-Geräten (Router wie UniFi, NAS, Raspberry Pi) Systemlast, CPU-Leerlauf, RAM.
+  * **Ports** mit Namen und Beschreibung (z. B. „eth8 (WAN)“), verbundene zuerst: Empfangen/Gesendet als **Datenrate in bit/s**, Gesamtzähler, Status, Geschwindigkeit, Fehler.
+  * **CPU, Speicher, Datenträger** (HOST-RESOURCES-MIB), **Temperaturen** (LM-SENSORS), **USV** (UPS-MIB: Ladung, Restlaufzeit, Last, Netz/Batterie), **Synology** (Status, Temperaturen).
+  * „Alle OIDs ab Start-OID“ listet weiterhin den rohen Baum (max. 3000), aber ohne Routing-, ARP- und Verbindungstabellen.
+* **Auswertung „Änderung pro Sekunde“** je Variable macht aus einem Zähler eine Rate (Bytes/s; mit Faktor 8 Bit/s). Zählerüberlauf wird ausgeglichen, nach einem Geräteneustart wird ein Wert ausgelassen statt einen falschen Sprung zu schreiben.
 
 ## SQL als Quelle
 
