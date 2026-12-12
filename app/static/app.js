@@ -62,7 +62,7 @@ function commonConnFields(c) {
   return `
   <label>Name *<input name="_name" value="${esc(c.name)}" required></label>
   <label>Abfrageintervall (s)<input name="_interval" type="number" step="0.1" min="0.1" value="${c.interval_s ?? 5}"></label>
-  <label>Measurement<input name="_measurement" value="${esc(c.measurement)}" placeholder="Standard: Verbindungsname"><span class="help">InfluxDB-Measurement bzw. Spalte „measurement“ in SQL</span></label>
+  <label>Measurement / Tabelle<input name="_measurement" value="${esc(c.measurement)}" placeholder="Standard: Verbindungsname"><span class="help">InfluxDB-Measurement. Bei SQL mit „Eigene Tabelle je Measurement“ der Tabellenname (fehlt sie, wird sie angelegt).</span></label>
   <label>Tags<input name="_tags" value="${esc(tagsToStr(c.tags))}" placeholder="standort=keller, anlage=pv"></label>
   <div class="full"><span class="lbl">Schreiben nach</span><div class="row">${TARGETS.map(t =>
     `<label class="inline"><input type="checkbox" name="_target" value="${t.id}"${(c.targets || []).includes(t.id) ? " checked" : ""}> ${esc(t.name)}${t.enabled ? "" : " (inaktiv)"}</label>`).join("")
@@ -147,7 +147,7 @@ $("#cbEdit").onclick = () => {
   openDialog(`<h2 class="full">${MSEL.size} Verbindungen gemeinsam bearbeiten</h2>
     <p class="help full">Nur ausgefüllte bzw. angehakte Felder werden geändert.</p>
     <label>Abfrageintervall (s)<input name="b_int" type="number" step="0.1" min="0.1" placeholder="unverändert"></label>
-    <label>Measurement<input name="b_meas" placeholder="unverändert (- = Standard)"></label>
+    <label>Measurement / Tabelle<input name="b_meas" placeholder="unverändert (- = Standard)"></label>
     <label>Tags hinzufügen/ändern<input name="b_tags" placeholder="z. B. standort=keller"></label>
     <label>Schreiben<select name="b_wmode"><option value="">– unverändert –</option><option value="immer">jede Abfrage</option><option value="aenderung">nur bei Änderung</option></select></label>
     <label>Totzone<input name="b_dead" type="number" step="any" min="0" placeholder="unverändert"></label>
@@ -312,7 +312,7 @@ function bulkEditDialog(c, ids) {
     <p class="help full">Nur ausgefüllte Felder werden geändert, leere bleiben, wie sie sind.</p>
     <label>Faktor<input name="b_scale" type="number" step="any" placeholder="unverändert"></label>
     <label>Offset<input name="b_offset" type="number" step="any" placeholder="unverändert"></label>
-    <label>Measurement<input name="b_meas" placeholder="unverändert (- = leeren)"></label>
+    <label>Measurement / Tabelle<input name="b_meas" placeholder="unverändert (- = leeren)"></label>
     <label>Tags hinzufügen/ändern<input name="b_tags" placeholder="z. B. standort=keller"></label>
     <label>Schreiben<select name="b_wmode">${unchanged}<option value="inherit">wie Verbindung</option><option value="immer">jede Abfrage</option><option value="aenderung">nur bei Änderung</option></select></label>
     <label>Totzone<input name="b_dead" type="number" step="any" min="0" placeholder="unverändert"></label>
@@ -349,7 +349,7 @@ function editVar(c, v) {
     ${p.variable_fields.map(f => fieldHtml(f, v.params[f.key])).join("")}
     <label>Faktor<input name="_scale" type="number" step="any" value="${v.scale}"></label>
     <label>Offset<input name="_offset" type="number" step="any" value="${v.offset}"></label>
-    <label>Measurement (optional)<input name="_measurement" value="${esc(v.measurement)}" placeholder="wie Verbindung"></label>
+    <label>Measurement / Tabelle (optional)<input name="_measurement" value="${esc(v.measurement)}" placeholder="wie Verbindung"><span class="help">Eigene Tabelle nur für diese Variable (SQL: „Eigene Tabelle je Measurement“)</span></label>
     <label>Zusätzliche Tags<input name="_tags" value="${esc(tagsToStr(v.tags))}"></label>
     ${writeFields(v.write || {}, true)}`,
     async form => {

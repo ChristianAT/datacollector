@@ -192,17 +192,36 @@ from(bucket: {fs(self.params['bucket'].strip())})
 
 # ======================================================================= SQL
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
+SPLIT_ONE = "Eine Tabelle für alle Werte"
+SPLIT_MEAS = "Eigene Tabelle je Measurement"
+LAYOUT_ROWS = "Zeilen: eine Zeile pro Wert"
+LAYOUT_COLS = "Spalten: eine Spalte pro Variable"
+_UML = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "Ä": "Ae", "Ö": "Oe", "Ü": "Ue", "ß": "ss"})
+_RESERVED_COLS = {"id", "zeit", "verbindung", "measurement", "tags"}
+
+
+def sql_name(name: str, maxlen: int = 60) -> str:
+    """Beliebigen Namen in einen sicheren SQL-Bezeichner umwandeln (klein, a-z0-9_)."""
+    n = re.sub(r"[^a-z0-9_]+", "_", (name or "").translate(_UML).lower()).strip("_")
+    if not n or not n[0].isalpha():
+        n = "t_" + n
+    return n[:maxlen]
 
 
 class SqlTarget(Target):
-    """Schreibt im 'langen' Format: eine Zeile pro Wert.
+    """Zwei Tabellenformate, wahlweise eine Tabelle oder eine Tabelle je Measurement:
 
-    Spalten: zeit (UTC), measurement, verbindung, feld, wert_num, wert_text, tags (JSON)
-    Damit passen beliebig viele Variablen ohne Schemaänderung; Grafana kann direkt darauf abfragen.
+    Zeilen (lang):  zeit (UTC), measurement, verbindung, feld, wert_num, wert_text, tags (JSON)
+    Spalten (breit): zeit (UTC), verbindung, tags + eine Spalte je Variable
+    Fehlende Tabellen und (im Spaltenformat) fehlende Spalten werden automatisch angelegt.
     """
     default_port = 0
     paramstyle = "%s"
     fields_extra: list[Field] = []
+    num_type = "DOUBLE PRECISION"
+    text_type = "VARCHAR(1000)"
+    add_col = "ADD COLUMN"
+    max_cols = 400
 
     def __init_subclass__(cls, **kw):
         super().__init_subclass__(**kw)
@@ -214,15 +233,25 @@ class SqlTarget(Target):
                 Field("user", "Benutzer", required=True),
                 Field("password", "Passwort", "password"),
                 *cls.fields_extra,
+                Field("split", "Tabellen", "select", SPLIT_ONE, options=[SPLIT_ONE, SPLIT_MEAS],
+                      help="„Je Measurement“: Tabellenname = Measurement der Verbindung bzw. Variable "
+                           "(z. B. Measurement „pv“ → Tabelle pv). So lassen sich Werte auf mehrere Tabellen verteilen."),
                 Field("table", "Tabelle", default="messwerte",
-                      help="Wird automatisch angelegt, falls nicht vorhanden"),
+                      help="Bei „Eine Tabelle“: deren Name. Wird automatisch angelegt, falls nicht vorhanden."),
+                Field("prefix", "Präfix für Tabellennamen", default="",
+                      help="Nur bei „je Measurement“, z. B. dc_ → dc_pv, dc_wallbox"),
+                Field("layout", "Format", "select", LAYOUT_ROWS, options=[LAYOUT_ROWS, LAYOUT_COLS],
+                      help="Spalten: je Zeitpunkt eine Zeile, jede Variable eine eigene Spalte (neue Variablen = neue Spalte, automatisch)."),
             ]
 
     def __init__(self, params):
         super().__init__(params)
         self.conn = None
-        self._table_ok = False
+        self._cols: dict[str, dict[str, str]] = {}   # Tabelle -> {spalte_klein: spalte}
+        self._text_cols: dict[str, set] = {}          # Tabelle -> Textspalten (klein)
+        self._warned: set = set()
 
+    # --- Einstellungen ---
     @property
     def table(self):
         t = (self.params.get("table") or "messwerte").strip()
@@ -230,11 +259,38 @@ class SqlTarget(Target):
             raise ValueError("Tabellenname nur aus Buchstaben, Ziffern und _ (max. 63 Zeichen)")
         return t
 
+    @property
+    def split(self):
+        return self.params.get("split") == SPLIT_MEAS
+
+    @property
+    def wide(self):
+        return self.params.get("layout") == LAYOUT_COLS
+
+    def table_for(self, measurement: str) -> str:
+        if not self.split:
+            return self.table
+        prefix = (self.params.get("prefix") or "").strip()
+        if prefix and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,20}", prefix):
+            raise ValueError("Präfix nur aus Buchstaben, Ziffern und _ (max. 21 Zeichen)")
+        return (prefix.lower() + sql_name(measurement, 60 - len(prefix)))
+
+    @staticmethod
+    def col_for(field: str) -> str:
+        c = sql_name(field, 60)
+        return "v_" + c if c in _RESERVED_COLS else c
+
     # --- je Datenbank ---
+    def q(self, ident: str) -> str:
+        return ident
+
     def _open(self):
         raise NotImplementedError
 
-    def _create_sql(self) -> list[str]:
+    def _create_sql(self, t: str) -> list[str]:
+        raise NotImplementedError
+
+    def _create_wide_sql(self, t: str) -> list[str]:
         raise NotImplementedError
 
     def _ts(self, ts_ms):
@@ -244,15 +300,68 @@ class SqlTarget(Target):
     def _conn(self):
         if self.conn is None:
             self.conn = self._open()
-            self._table_ok = False
-        if not self._table_ok:
-            cur = self.conn.cursor()
-            for sql in self._create_sql():
-                cur.execute(sql)
-            self.conn.commit()
-            cur.close()
-            self._table_ok = True
+            self._cols = {}
         return self.conn
+
+    #: SQL-Ausdruck für das aktuelle Schema (information_schema)
+    schema_sql = "current_schema()"
+
+    def _existing_cols(self, cur, t):
+        cur.execute(f"SELECT * FROM {self.q(t)} WHERE 1=0")
+        cur.fetchall()
+        names = {d[0].lower(): d[0] for d in cur.description}
+        # Spaltentypen merken (Text oder Zahl), damit nie ein Text in eine Zahlenspalte geschrieben wird
+        ph = self.paramstyle
+        cur.execute(f"SELECT column_name, data_type FROM information_schema.columns "
+                    f"WHERE table_schema = {self.schema_sql} AND LOWER(table_name) = {ph}", (t.lower(),))
+        self._text_cols[t] = {str(n).lower() for n, typ in cur.fetchall()
+                              if re.search(r"char|text|json", str(typ), re.I)}
+        return names
+
+    def _ensure_table(self, t):
+        """Tabelle anlegen, falls sie fehlt; Spalten merken."""
+        if t in self._cols:
+            return self._cols[t]
+        c = self._conn()
+        cur = c.cursor()
+        try:
+            for sql in (self._create_wide_sql(t) if self.wide else self._create_sql(t)):
+                cur.execute(sql)
+            c.commit()
+            self._cols[t] = self._existing_cols(cur, t)
+            c.rollback()
+        finally:
+            cur.close()
+        return self._cols[t]
+
+    def _ensure_cols(self, t, wanted: dict[str, bool]):
+        """wanted: spalte -> ist_text. Fehlende Spalten per ALTER TABLE anlegen."""
+        cols = self._ensure_table(t)
+        missing = [(cn, is_text) for cn, is_text in wanted.items() if cn not in cols]
+        if not missing:
+            return cols
+        room = self.max_cols - len(cols)
+        if len(missing) > room:   # Spaltenlimit der Datenbank nicht sprengen (sonst hinge der Puffer)
+            if (t, "max") not in self._warned:
+                self._warned.add((t, "max"))
+                log.warning("SQL: Tabelle %s hat %d Spalten, %d neue Variablen werden nicht geschrieben "
+                            "(Grenze %d). Measurement aufteilen oder Zeilenformat verwenden.",
+                            t, len(cols), len(missing) - max(room, 0), self.max_cols)
+            missing = missing[:max(room, 0)]
+            if not missing:
+                return cols
+        c = self._conn()
+        cur = c.cursor()
+        try:
+            for cn, is_text in missing:
+                cur.execute(f"ALTER TABLE {self.q(t)} {self.add_col} {self.q(cn)} {self.text_type if is_text else self.num_type} NULL")
+                log.info("SQL: Spalte %s in Tabelle %s angelegt", cn, t)
+            c.commit()
+            self._cols[t] = self._existing_cols(cur, t)
+            c.rollback()
+        finally:
+            cur.close()
+        return self._cols[t]
 
     def close(self):
         if self.conn is not None:
@@ -261,35 +370,97 @@ class SqlTarget(Target):
             except Exception:
                 pass
             self.conn = None
+        self._cols = {}
+        self._text_cols = {}
+
+    @staticmethod
+    def _val(v):
+        if isinstance(v, bool):
+            return (1.0 if v else 0.0), None
+        if isinstance(v, (int, float)):
+            return float(v), None
+        return None, str(v)[:1000]
 
     def _rows(self, records):
-        rows = []
+        """Zeilenformat: {tabelle: [zeilen]}"""
+        out = collections.defaultdict(list)
         for r in records:
             ts = self._ts(r["ts_ms"])
             tags = dict(r["tags"])
             verb = tags.pop("connection", "")
             tags_json = json.dumps(tags, ensure_ascii=False) if tags else None
+            t = self.table_for(r["measurement"])
             for feld, v in r["fields"].items():
-                if isinstance(v, bool):
-                    num, txt = (1.0 if v else 0.0), None
-                elif isinstance(v, (int, float)):
-                    num, txt = float(v), None
-                else:
-                    num, txt = None, str(v)[:1000]
-                rows.append((ts, r["measurement"][:200], verb[:200], feld[:200], num, txt, tags_json))
-        return rows
+                num, txt = self._val(v)
+                out[t].append((ts, r["measurement"][:200], verb[:200], feld[:200], num, txt, tags_json))
+        return out
+
+    def _write_rows(self, cur, records):
+        ph = ",".join([self.paramstyle] * 7)
+        for t, rows in self._rows(records).items():
+            self._ensure_table(t)
+            cur.executemany(f"INSERT INTO {self.q(t)} (zeit, measurement, verbindung, feld, wert_num, wert_text, tags) "
+                            f"VALUES ({ph})", rows)
+
+    def _write_wide(self, cur, records):
+        # Werte desselben Zeitpunkts (gleiche Verbindung/Tags) zu einer Zeile zusammenfassen
+        merged: dict = {}
+        for r in records:
+            t = self.table_for(r["measurement"])
+            key = (t, r["ts_ms"], json.dumps(r["tags"], sort_keys=True, ensure_ascii=False))
+            if key in merged:
+                merged[key]["fields"].update(r["fields"])
+            else:
+                merged[key] = {"ts_ms": r["ts_ms"], "tags": r["tags"], "fields": dict(r["fields"])}
+        by_table = collections.defaultdict(list)
+        for (t, _, _), r in merged.items():
+            by_table[t].append(r)
+        for t, recs in by_table.items():
+            wanted = {}
+            for r in recs:
+                for feld, v in r["fields"].items():
+                    wanted.setdefault(self.col_for(feld), isinstance(v, str))
+            cols = self._ensure_cols(t, wanted)
+            # gleiche Spaltenmenge -> ein executemany
+            groups = collections.defaultdict(list)
+            for r in recs:
+                tags = dict(r["tags"])
+                verb = tags.pop("connection", "")
+                vals = {}
+                text_cols = self._text_cols.get(t, set())
+                for feld, v in r["fields"].items():
+                    cn = cols.get(self.col_for(feld))
+                    if not cn:
+                        continue
+                    num, txt = self._val(v)
+                    if cn.lower() in text_cols:
+                        vals[cn] = txt if txt is not None else repr(num)
+                    elif num is not None:
+                        vals[cn] = num
+                    else:   # Text in Zahlenspalte: umwandeln, sonst weglassen
+                        try:
+                            vals[cn] = float(txt.replace(",", "."))
+                        except ValueError:
+                            if (t, cn) not in self._warned:
+                                self._warned.add((t, cn))
+                                log.warning("SQL: Text '%s' passt nicht in Zahlenspalte %s.%s - übersprungen", txt[:40], t, cn)
+                if not vals:
+                    continue
+                key = tuple(sorted(vals))
+                groups[key].append((self._ts(r["ts_ms"]), verb[:200],
+                                    json.dumps(tags, ensure_ascii=False) if tags else None, *[vals[k] for k in key]))
+            for key, rows in groups.items():
+                names = ["zeit", "verbindung", "tags", *key]
+                ph = ",".join([self.paramstyle] * len(names))
+                cur.executemany(f"INSERT INTO {self.q(t)} ({','.join(self.q(n) for n in names)}) VALUES ({ph})", rows)
 
     def write(self, records):
-        rows = self._rows(records)
-        if not rows:
+        if not records:
             return
-        ph = ",".join([self.paramstyle] * 7)
-        sql = (f"INSERT INTO {self.table} (zeit, measurement, verbindung, feld, wert_num, wert_text, tags) "
-               f"VALUES ({ph})")
         try:
             c = self._conn()
             cur = c.cursor()
-            cur.executemany(sql, rows)
+            (self._write_wide if self.wide else self._write_rows)(cur, records)
             c.commit()
             cur.close()
         except Exception:
@@ -306,20 +477,35 @@ class SqlTarget(Target):
     def history(self, measurement, connection, fields, start, end, bucket_s):
         b = max(1, int(bucket_s))
         ph = self.paramstyle
-        fl = ",".join([ph] * len(fields))
         bucket = f"FLOOR({self.epoch_sql} / {b}) * {b}"
-        sql = (f"SELECT feld, {bucket} AS t, AVG(wert_num) FROM {self.table} "
-               f"WHERE verbindung = {ph} AND feld IN ({fl}) AND zeit >= {ph} AND zeit <= {ph} AND wert_num IS NOT NULL "
-               f"GROUP BY feld, {bucket} ORDER BY 2")
+        t = self.table_for(measurement)
         t0, t1 = self._hist_params(start, end)
         out = {f: [] for f in fields}
         c = self._conn()
         cur = c.cursor()
         try:
             self._prepare_session(cur)
-            cur.execute(sql, (connection, *fields, t0, t1))
-            for feld, t, avg in cur.fetchall():
-                out.setdefault(feld, []).append([int(float(t)) * 1000, float(avg)])
+            if not self.wide:
+                fl = ",".join([ph] * len(fields))
+                cur.execute(f"SELECT feld, {bucket} AS t, AVG(wert_num) FROM {self.q(t)} "
+                            f"WHERE verbindung = {ph} AND feld IN ({fl}) AND zeit >= {ph} AND zeit <= {ph} AND wert_num IS NOT NULL "
+                            f"GROUP BY feld, {bucket} ORDER BY 2", (connection, *fields, t0, t1))
+                for feld, ts, avg in cur.fetchall():
+                    out.setdefault(feld, []).append([int(float(ts)) * 1000, float(avg)])
+            else:
+                cols = self._existing_cols(cur, t)
+                for f in fields:
+                    cn = cols.get(self.col_for(f))
+                    if not cn:
+                        continue
+                    try:
+                        cur.execute(f"SELECT {bucket} AS t, AVG({self.q(cn)}) FROM {self.q(t)} "
+                                    f"WHERE verbindung = {ph} AND zeit >= {ph} AND zeit <= {ph} AND {self.q(cn)} IS NOT NULL "
+                                    f"GROUP BY {bucket} ORDER BY 1", (connection, t0, t1))
+                        out[f] = [[int(float(ts)) * 1000, float(avg)] for ts, avg in cur.fetchall()]
+                    except Exception:   # z. B. Textspalte
+                        c.rollback()
+                        self._prepare_session(cur)
         finally:
             cur.close()
             c.rollback()
@@ -332,12 +518,25 @@ class SqlTarget(Target):
         self.close()
         c = self._conn()
         cur = c.cursor()
-        cur.execute(f"SELECT COUNT(*) FROM {self.table}")
+        mode = ("Spaltenformat" if self.wide else "Zeilenformat")
+        if self.split:
+            cur.execute("SELECT 1")
+            cur.fetchall()
+            cur.close()
+            c.rollback()
+            self.close()
+            ex = self.table_for("beispiel")
+            return {"info": f"Verbindung OK. {mode}, eine Tabelle je Measurement (z. B. Measurement „beispiel“ → Tabelle "
+                            f"{ex}); fehlende Tabellen werden beim ersten Schreiben angelegt."}
+        cur.close()
+        self._ensure_table(self.table)
+        cur = c.cursor()
+        cur.execute(f"SELECT COUNT(*) FROM {self.q(self.table)}")
         n = cur.fetchone()[0]
         cur.close()
         c.rollback()
         self.close()
-        return {"info": f"Verbindung OK, Tabelle '{self.table}' vorhanden ({n} Zeilen)"}
+        return {"info": f"Verbindung OK, {mode}, Tabelle '{self.table}' vorhanden ({n} Zeilen)"}
 
 
 def mssql_credentials(p: dict) -> dict:
@@ -347,15 +546,27 @@ def mssql_credentials(p: dict) -> dict:
     return {"user": p.get("user") or "", "password": p.get("password") or ""}
 
 
+SQL_DESC = ("Zeilenformat (eine Zeile pro Wert) oder Spaltenformat (eine Spalte pro Variable), "
+            "in eine Tabelle oder eine Tabelle je Measurement. Fehlende Tabellen/Spalten werden automatisch angelegt.")
+
+
 class MssqlTarget(SqlTarget):
     type_id = "mssql"
     label = "Microsoft SQL Server"
-    description = "Eine Zeile pro Wert in der Tabelle (zeit UTC, measurement, verbindung, feld, wert_num, wert_text, tags)."
+    description = SQL_DESC
     default_port = 1433
+    num_type = "FLOAT"
+    text_type = "NVARCHAR(1000)"
+    add_col = "ADD"
     fields_extra = [Field("instance", "Instanzname", help="Nur bei benannter Instanz ohne festen Port"),
                     Field("auth", "Anmeldung", "select", "SQL-Server-Login",
               options=["SQL-Server-Login", "Windows (Konto des Programms/Dienstes)", "Windows-Benutzer (DOMÄNE\\Benutzer)"],
               help="Windows: nur wenn der Collector unter Windows läuft. 'Konto des Dienstes' = integrierte Anmeldung ohne Passwort.")]
+
+    schema_sql = "SCHEMA_NAME()"
+
+    def q(self, ident):
+        return f"[{ident}]"
 
     def _open(self):
         import pymssql
@@ -369,10 +580,9 @@ class MssqlTarget(SqlTarget):
 
     epoch_sql = "CAST(DATEDIFF_BIG(SECOND, '1970-01-01', zeit) AS FLOAT)"
 
-    def _create_sql(self):
-        t = self.table
+    def _create_sql(self, t):
         return [f"""IF OBJECT_ID(N'{t}', N'U') IS NULL BEGIN
-            CREATE TABLE {t} (
+            CREATE TABLE [{t}] (
                 id BIGINT IDENTITY(1,1) PRIMARY KEY,
                 zeit DATETIME2(3) NOT NULL,
                 measurement NVARCHAR(200) NOT NULL,
@@ -381,15 +591,31 @@ class MssqlTarget(SqlTarget):
                 wert_num FLOAT NULL,
                 wert_text NVARCHAR(1000) NULL,
                 tags NVARCHAR(MAX) NULL);
-            CREATE INDEX ix_{t}_feld_zeit ON {t} (measurement, feld, zeit);
+            CREATE INDEX [ix_{t}_feld_zeit] ON [{t}] (measurement, feld, zeit);
+            END"""]
+
+    def _create_wide_sql(self, t):
+        return [f"""IF OBJECT_ID(N'{t}', N'U') IS NULL BEGIN
+            CREATE TABLE [{t}] (
+                id BIGINT IDENTITY(1,1) PRIMARY KEY,
+                zeit DATETIME2(3) NOT NULL,
+                verbindung NVARCHAR(200) NOT NULL,
+                tags NVARCHAR(MAX) NULL);
+            CREATE INDEX [ix_{t}_zeit] ON [{t}] (verbindung, zeit);
             END"""]
 
 
 class MariaDbTarget(SqlTarget):
     type_id = "mariadb"
     label = "MariaDB / MySQL"
-    description = "Eine Zeile pro Wert in der Tabelle (zeit UTC, measurement, verbindung, feld, wert_num, wert_text, tags)."
+    description = SQL_DESC
     default_port = 3306
+    num_type = "DOUBLE"
+
+    schema_sql = "DATABASE()"
+
+    def q(self, ident):
+        return f"`{ident}`"
 
     def _open(self):
         import pymysql
@@ -403,8 +629,7 @@ class MariaDbTarget(SqlTarget):
     def _prepare_session(self, cur):
         cur.execute("SET time_zone = '+00:00'")  # zeit ist UTC gespeichert
 
-    def _create_sql(self):
-        t = self.table
+    def _create_sql(self, t):
         return [f"""CREATE TABLE IF NOT EXISTS `{t}` (
                 id BIGINT AUTO_INCREMENT PRIMARY KEY,
                 zeit DATETIME(3) NOT NULL,
@@ -417,15 +642,28 @@ class MariaDbTarget(SqlTarget):
                 INDEX ix_feld_zeit (measurement(100), feld(100), zeit)
             ) CHARACTER SET utf8mb4"""]
 
+    def _create_wide_sql(self, t):
+        return [f"""CREATE TABLE IF NOT EXISTS `{t}` (
+                id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                zeit DATETIME(3) NOT NULL,
+                verbindung VARCHAR(200) NOT NULL,
+                tags TEXT NULL,
+                INDEX ix_zeit (verbindung(100), zeit)
+            ) CHARACTER SET utf8mb4"""]
+
 
 class PostgresTarget(SqlTarget):
     type_id = "postgres"
     label = "PostgreSQL"
-    description = "Eine Zeile pro Wert in der Tabelle (zeit UTC, measurement, verbindung, feld, wert_num, wert_text, tags)."
+    description = SQL_DESC
     default_port = 5432
     fields_extra = [Field("sslmode", "SSL", "select", "prefer", options=["disable", "prefer", "require", "verify-ca", "verify-full"],
                           help="verify-full = Zertifikat und Servername prüfen (empfohlen)"),
                     Field("ssl_ca", "CA-Zertifikat (Datei)", help="PEM-Datei im Datenordner, nur für verify-ca/verify-full mit eigener CA")]
+    add_col = "ADD COLUMN IF NOT EXISTS"
+
+    def q(self, ident):
+        return f'"{ident.lower()}"'   # wie bisher ohne Anführungszeichen: PostgreSQL legt klein an
 
     def _open(self):
         import psycopg
@@ -440,9 +678,9 @@ class PostgresTarget(SqlTarget):
 
     epoch_sql = "EXTRACT(EPOCH FROM zeit)"
 
-    def _create_sql(self):
-        t = self.table
-        return [f"""CREATE TABLE IF NOT EXISTS {t} (
+    def _create_sql(self, t):
+        t = t.lower()
+        return [f"""CREATE TABLE IF NOT EXISTS "{t}" (
                 id BIGSERIAL PRIMARY KEY,
                 zeit TIMESTAMPTZ NOT NULL,
                 measurement VARCHAR(200) NOT NULL,
@@ -451,10 +689,16 @@ class PostgresTarget(SqlTarget):
                 wert_num DOUBLE PRECISION NULL,
                 wert_text VARCHAR(1000) NULL,
                 tags JSONB NULL)""",
-                f"CREATE INDEX IF NOT EXISTS ix_{t}_feld_zeit ON {t} (measurement, feld, zeit)"]
+                f'CREATE INDEX IF NOT EXISTS "ix_{t}_feld_zeit" ON "{t}" (measurement, feld, zeit)']
 
-    def _rows(self, records):
-        return super()._rows(records)
+    def _create_wide_sql(self, t):
+        t = t.lower()
+        return [f"""CREATE TABLE IF NOT EXISTS "{t}" (
+                id BIGSERIAL PRIMARY KEY,
+                zeit TIMESTAMPTZ NOT NULL,
+                verbindung VARCHAR(200) NOT NULL,
+                tags JSONB NULL)""",
+                f'CREATE INDEX IF NOT EXISTS "ix_{t}_zeit" ON "{t}" (verbindung, zeit)']
 
 
 # MSSQL: Benutzer optional (Windows-Anmeldung)

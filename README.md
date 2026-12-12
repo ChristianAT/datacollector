@@ -64,7 +64,14 @@ Ohne GitHub geht es weiterhin lokal: Ordner nach `/mnt/user/appdata/datacollecto
 
 **InfluxDB:** Measurement = Verbindungsname (oder eigenes, pro Verbindung oder Variable), Tag `connection=<Verbindungsname>` + eigene Tags (z. B. `standort=keller`), Feld = Variablenname, Wert × Faktor + Offset. Alle Zahlen werden als Float geschrieben, damit es keine Feldtyp-Konflikte gibt (InfluxDB lehnt z. B. `21` nach `21.4` im selben Feld ab).
 
-**MSSQL / MariaDB / PostgreSQL:** Eine Zeile pro Wert („langes Format“), die Tabelle (Standard `messwerte`) wird beim ersten Schreiben automatisch angelegt:
+**MSSQL / MariaDB / PostgreSQL:** In der Datenbank-Einstellung werden zwei Dinge gewählt:
+
+* **Tabellen:** *Eine Tabelle für alle Werte* (Name im Feld *Tabelle*, Standard `messwerte`) oder *Eigene Tabelle je Measurement*. Dann bestimmt das Feld **Measurement / Tabelle** der Verbindung oder einzelner Variablen, in welche Tabelle geschrieben wird, z. B. Verbindung „Fronius“ mit Measurement `pv` → Tabelle `pv`, Variable „Ladestrom“ mit Measurement `wallbox` → Tabelle `wallbox`. Optional mit Präfix (`dc_` → `dc_pv`). Namen werden für SQL vereinfacht: klein, Umlaute ausgeschrieben, Leer- und Sonderzeichen werden `_` („PV Anlage“ → `pv_anlage`).
+* **Format:** *Zeilen* (eine Zeile pro Wert, siehe unten) oder *Spalten* (eine Zeile pro Zeitpunkt, jede Variable eine eigene Spalte). Das Spaltenformat ist in Excel/Grafana oft übersichtlicher.
+
+**Fehlende Tabellen werden automatisch angelegt**, im Spaltenformat auch fehlende Spalten (`ALTER TABLE … ADD`), sobald eine neue Variable dazukommt. Bestehende Tabellen und Daten werden nie verändert oder gelöscht. Alte Einstellungen schreiben unverändert weiter in eine Tabelle im Zeilenformat.
+
+Zeilenformat:
 
 | Spalte | Inhalt |
 |---|---|
@@ -77,12 +84,16 @@ Ohne GitHub geht es weiterhin lokal: Ordner nach `/mnt/user/appdata/datacollecto
 | `wert_text` | Textwert, falls keine Zahl |
 | `tags` | weitere Tags als JSON |
 
-Beispiel (PostgreSQL), letzter Wert je Feld:
+Spaltenformat: `id`, `zeit` (UTC), `verbindung`, `tags` und je Variable eine Spalte (Name vereinfacht wie oben; heißt eine Variable `zeit`, `id`, `verbindung`, `measurement` oder `tags`, bekommt die Spalte ein `v_` davor). Der Spaltentyp richtet sich nach dem ersten Wert: Zahl (bool als 0/1) oder Text. Kommt später ein Text in eine Zahlenspalte, wird er wenn möglich umgewandelt, sonst übersprungen und im Log gemeldet.
+
+Beispiel (PostgreSQL), letzter Wert je Feld im Zeilenformat:
 ```sql
 SELECT DISTINCT ON (verbindung, feld) verbindung, feld, zeit, wert_num
 FROM messwerte ORDER BY verbindung, feld, zeit DESC;
 ```
-Der Datenbank-Benutzer braucht Rechte für `CREATE TABLE` (einmalig) und `INSERT`. Alternativ die Tabelle vorher selbst anlegen.
+Beispiel Spaltenformat, Tabelle `pv`: `SELECT zeit, leistung, energie_heute FROM pv ORDER BY zeit DESC LIMIT 10;`
+
+Der Datenbank-Benutzer braucht Rechte für `CREATE TABLE` und (Spaltenformat) `ALTER TABLE` sowie `INSERT` und `SELECT` (für den Verlauf). Wer keine Schemarechte vergeben will, legt die Tabellen vorher selbst an.
 
 ### Puffer bei Datenbank-Ausfall
 
