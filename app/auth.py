@@ -1,0 +1,495 @@
+"""Benutzer, Rollen, Anmeldung (lokal und Active Directory/LDAP), Sitzungen und Änderungsprotokoll.
+
+Rollen:
+  admin       – alles, inkl. Benutzer, Datenbanken, Benachrichtigung, Sicherung
+  bearbeiter  – Verbindungen, Variablen, Verlauf und Ansichten
+  betrachter  – nur die freigegebenen Ansichten auf der Seite /ansicht (Zeitraum frei wählbar)
+
+Kommandozeile (Notfall, z. B. Passwort vergessen):
+  python -m app.auth set-password <benutzer> <passwort> [admin|bearbeiter|betrachter]
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import logging
+import os
+import secrets
+import sys
+import time
+
+from . import store
+
+log = logging.getLogger("datacollector.auth")
+
+ROLES = ("admin", "bearbeiter", "betrachter")
+ROLE_LABEL = {"admin": "Admin", "bearbeiter": "Bearbeiter", "betrachter": "Betrachter"}
+RANK = {"betrachter": 1, "bearbeiter": 2, "admin": 3}
+SESSION_S = float(os.environ.get("SESSION_HOURS", "12")) * 3600
+PBKDF2_ITER = 240_000
+
+# Notfall-/Alt-Zugang über Umgebungsvariablen (wie bis v0.15)
+ENV_USER = os.environ.get("WEBUI_USER", "admin")
+ENV_PASS = os.environ.get("WEBUI_PASSWORD", "")
+# Token, mit dem sich das Windows-Fenster lokal ohne Passwort anmeldet (nur im selben Prozess bekannt)
+def local_token() -> str:
+    return os.environ.get("DATACOLLECTOR_LOCAL_TOKEN", "")
+
+
+# ---------- Passwörter ----------
+def hash_pw(pw: str) -> str:
+    salt = secrets.token_bytes(16)
+    dk = hashlib.pbkdf2_hmac("sha256", pw.encode(), salt, PBKDF2_ITER)
+    return f"pbkdf2_sha256${PBKDF2_ITER}${salt.hex()}${dk.hex()}"
+
+
+def check_pw(pw: str, stored: str) -> bool:
+    try:
+        algo, it, salt, dk = stored.split("$")
+        if algo != "pbkdf2_sha256":
+            return False
+        calc = hashlib.pbkdf2_hmac("sha256", pw.encode(), bytes.fromhex(salt), int(it))
+        return hmac.compare_digest(calc.hex(), dk)
+    except Exception:
+        return False
+
+
+def pw_problem(pw: str) -> str | None:
+    if len(pw or "") < 8:
+        return "Passwort muss mindestens 8 Zeichen haben"
+    return None
+
+
+# ---------- Benutzer ----------
+def _user_row(r):
+    if not r:
+        return None
+    d = dict(r)
+    d["enabled"] = bool(d["enabled"])
+    d["views"] = json.loads(d.get("views") or "[]")
+    return d
+
+
+def public_user(u):
+    return {k: u[k] for k in ("id", "username", "display", "role", "source", "enabled", "views", "last_login")}
+
+
+def list_users():
+    with store._lock:
+        return [_user_row(r) for r in store.db().execute("SELECT * FROM users ORDER BY username COLLATE NOCASE")]
+
+
+def get_user(uid=None, username=None):
+    with store._lock:
+        if uid is not None:
+            r = store.db().execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
+        else:
+            r = store.db().execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
+    return _user_row(r)
+
+
+def create_user(data):
+    with store._lock:
+        cur = store.db().execute(
+            "INSERT INTO users(username,display,pw_hash,role,source,enabled,views) VALUES(?,?,?,?,?,?,?)",
+            (data["username"].strip(), data.get("display", ""), data.get("pw_hash", ""), data.get("role", "betrachter"),
+             data.get("source", "lokal"), int(data.get("enabled", True)), json.dumps(data.get("views", []))))
+        store.db().commit()
+        return cur.lastrowid
+
+
+def update_user(uid, data):
+    cols, vals = [], []
+    for k in ("display", "pw_hash", "role", "enabled", "views", "last_login", "source"):
+        if k in data:
+            v = data[k]
+            if k == "views":
+                v = json.dumps(v)
+            if k == "enabled":
+                v = int(bool(v))
+            cols.append(f"{k}=?")
+            vals.append(v)
+    if not cols:
+        return
+    with store._lock:
+        store.db().execute(f"UPDATE users SET {','.join(cols)} WHERE id=?", (*vals, uid))
+        if data.get("enabled") is False or "pw_hash" in data:
+            store.db().execute("DELETE FROM sessions WHERE user_id=?", (uid,))
+        store.db().commit()
+
+
+def delete_user(uid):
+    with store._lock:
+        store.db().execute("DELETE FROM users WHERE id=?", (uid,))
+        store.db().commit()
+
+
+def admin_count(exclude=None):
+    return sum(1 for u in list_users() if u["role"] == "admin" and u["enabled"] and u["id"] != exclude)
+
+
+def auth_active() -> bool:
+    """Anmeldung ist aktiv, sobald ein Benutzer existiert, WEBUI_PASSWORD gesetzt oder die Domänen-Anmeldung an ist."""
+    if ENV_PASS:
+        return True
+    with store._lock:
+        if store.db().execute("SELECT 1 FROM users LIMIT 1").fetchone():
+            return True
+    return bool(ldap_settings().get("enabled"))
+
+
+# ---------- Sitzungen ----------
+def new_session(uid) -> str:
+    tok = secrets.token_urlsafe(32)
+    with store._lock:
+        now = time.time()
+        store.db().execute("DELETE FROM sessions WHERE expires<?", (now,))
+        store.db().execute("INSERT INTO sessions(token,user_id,expires) VALUES(?,?,?)",
+                           (hashlib.sha256(tok.encode()).hexdigest(), uid, now + SESSION_S))
+        store.db().commit()
+    return tok
+
+
+def session_user(tok):
+    if not tok:
+        return None
+    h = hashlib.sha256(tok.encode()).hexdigest()
+    with store._lock:
+        r = store.db().execute("SELECT user_id, expires FROM sessions WHERE token=?", (h,)).fetchone()
+        if not r or r["expires"] < time.time():
+            return None
+        # gleitende Sitzung: bei Nutzung verlängern (höchstens einmal pro Minute schreiben)
+        if r["expires"] - time.time() < SESSION_S - 60:
+            store.db().execute("UPDATE sessions SET expires=? WHERE token=?", (time.time() + SESSION_S, h))
+            store.db().commit()
+    u = get_user(r["user_id"])
+    return u if u and u["enabled"] else None
+
+
+def end_session(tok):
+    if tok:
+        with store._lock:
+            store.db().execute("DELETE FROM sessions WHERE token=?", (hashlib.sha256(tok.encode()).hexdigest(),))
+            store.db().commit()
+
+
+# Pseudo-Benutzer
+def env_admin():
+    return {"id": 0, "username": ENV_USER, "display": "Notfall-Admin (WEBUI_PASSWORD)", "role": "admin",
+            "source": "umgebung", "enabled": True, "views": [], "last_login": None}
+
+
+def anonymous_admin():
+    return {"id": 0, "username": "(ohne Anmeldung)", "display": "", "role": "admin", "source": "offen",
+            "enabled": True, "views": [], "last_login": None}
+
+
+def local_window_admin():
+    return {"id": 0, "username": "Windows-Fenster", "display": "", "role": "admin", "source": "fenster",
+            "enabled": True, "views": [], "last_login": None}
+
+
+# ---------- Schutz gegen Passwort-Raten ----------
+_FAILS: dict[str, list[float]] = {}
+FAIL_MAX, FAIL_WINDOW, LOCK_S = 5, 300, 300
+
+
+def locked(key) -> float:
+    """Restsperrzeit in s. Je Benutzername 5, je IP-Adresse 20 Fehlversuche in 5 min."""
+    now = time.time()
+    lst = [t for t in _FAILS.get(key, []) if now - t < FAIL_WINDOW]
+    _FAILS[key] = lst
+    limit = FAIL_MAX * 4 if key.startswith(("ip:", "basic:")) else FAIL_MAX
+    return (lst[-1] + LOCK_S - now) if len(lst) >= limit else 0
+
+
+def failed(key):
+    _FAILS.setdefault(key, []).append(time.time())
+
+
+def cleared(key):
+    _FAILS.pop(key, None)
+
+
+# ---------- Anmeldung ----------
+class LoginError(Exception):
+    pass
+
+
+def _norm_name(username: str) -> str:
+    u = username.strip()
+    if "\\" in u:          # DOMAENE\benutzer
+        u = u.split("\\", 1)[1]
+    return u
+
+
+def login(username: str, password: str):
+    """Prüft lokal, dann Notfall-Admin, dann Domäne. Gibt den Benutzer zurück oder wirft LoginError."""
+    if not username or not password:
+        raise LoginError("Benutzername und Passwort eingeben")
+    if ENV_PASS and hmac.compare_digest(username.strip(), ENV_USER) and hmac.compare_digest(password, ENV_PASS):
+        return env_admin()   # Notfall-Zugang hat Vorrang (z. B. Passwort vergessen)
+    u = get_user(username=username.strip())
+    if u and u["source"] == "lokal":
+        if not u["enabled"]:
+            raise LoginError("Benutzer ist gesperrt")
+        if u["pw_hash"] and check_pw(password, u["pw_hash"]):
+            update_user(u["id"], {"last_login": time.time()})
+            return u
+        raise LoginError("Benutzername oder Passwort falsch")
+    cfg = ldap_settings()
+    if cfg.get("enabled"):
+        info = ldap_authenticate(cfg, _norm_name(username), password)
+        name = info["username"]
+        u = get_user(username=name)
+        if u and u["source"] == "lokal":
+            raise LoginError("Benutzername oder Passwort falsch")
+        if u and not u["enabled"]:
+            raise LoginError("Benutzer ist gesperrt")
+        if u:
+            update_user(u["id"], {"role": info["role"], "display": info["display"], "last_login": time.time()})
+        else:
+            uid = create_user({"username": name, "display": info["display"], "role": info["role"], "source": "ad"})
+            update_user(uid, {"last_login": time.time()})
+        return get_user(username=name)
+    raise LoginError("Benutzername oder Passwort falsch")
+
+
+# ---------- Active Directory / LDAP ----------
+LDAP_DEFAULT = {
+    "enabled": False,
+    "server": "",                 # z. B. ldaps://dc01.firma.local oder dc01.firma.local
+    "security": "ldaps",          # ldaps | starttls | keine
+    "verify_tls": True,
+    "domain": "",                 # UPN-Suffix, z. B. firma.local (Anmeldung als benutzer@firma.local)
+    "base_dn": "",                # z. B. DC=firma,DC=local
+    "bind_user": "",              # optional: Dienstkonto zum Suchen (DN oder benutzer@domain)
+    "bind_password": "",
+    "user_filter": "(&(objectClass=user)(sAMAccountName={user}))",
+    "group_admin": "",            # Gruppenname oder DN
+    "group_editor": "",
+    "group_viewer": "",
+    "default_role": "",           # Rolle für Domänenbenutzer ohne passende Gruppe ("" = kein Zugang)
+}
+
+
+def ldap_settings():
+    return {**LDAP_DEFAULT, **(store.get_setting("ldap", {}) or {})}
+
+
+def _esc(v: str) -> str:
+    from ldap3.utils.conv import escape_filter_chars
+    return escape_filter_chars(v)
+
+
+def _server(cfg):
+    import ssl
+    from ldap3 import Server, Tls
+    host = cfg["server"].strip()
+    sec = cfg.get("security", "ldaps")
+    ca = os.environ.get("LDAP_CA_FILE") or None   # eigenes Firmen-CA-Zertifikat (PEM)
+    tls = Tls(validate=ssl.CERT_REQUIRED if cfg.get("verify_tls", True) else ssl.CERT_NONE,
+              ca_certs_file=ca if ca and os.path.exists(ca) else None)
+    if "://" not in host:
+        host = ("ldaps://" if sec == "ldaps" else "ldap://") + host
+    return Server(host, use_ssl=host.startswith("ldaps://"), tls=tls, get_info=None, connect_timeout=8)
+
+
+def _bind(cfg, user, password):
+    from ldap3 import Connection, SIMPLE
+    from ldap3.core.exceptions import LDAPException
+    conn = Connection(_server(cfg), user=user, password=password, authentication=SIMPLE,
+                      receive_timeout=10, raise_exceptions=False, auto_referrals=False)
+    try:
+        if cfg.get("security") == "starttls" and not cfg["server"].strip().startswith("ldaps://"):
+            conn.open()
+            if not conn.start_tls():
+                raise LoginError("STARTTLS fehlgeschlagen")
+        ok = conn.bind()
+    except LDAPException as e:
+        if "CERTIFICATE_VERIFY_FAILED" in str(e):
+            raise LoginError("Zertifikat des Domänencontrollers wird nicht vertraut. Firmen-CA als LDAP_CA_FILE angeben "
+                             "oder (nur im internen Netz) „Zertifikat prüfen“ abschalten.") from e
+        raise LoginError(f"Domänencontroller nicht erreichbar: {e}") from e
+    if not ok:
+        res = conn.result or {}
+        conn.unbind()
+        if res.get("result") == 49:   # invalidCredentials
+            raise LoginError("Benutzername oder Passwort falsch")
+        raise LoginError(f"Anmeldung an der Domäne fehlgeschlagen: {res.get('description', '')} {res.get('message', '')}".strip())
+    return conn
+
+
+def _group_dn(conn, cfg, name):
+    if not name:
+        return None
+    if "=" in name:
+        return name
+    conn.search(cfg["base_dn"], f"(&(|(objectClass=group)(objectClass=groupOfNames)(objectClass=groupOfUniqueNames))"
+                                f"(|(cn={_esc(name)})(sAMAccountName={_esc(name)})))", attributes=["cn"], size_limit=2)
+    return conn.entries[0].entry_dn if conn.entries else None
+
+
+def _groups_of(conn, cfg, user_dn, depth=6):
+    """Alle Gruppen (auch verschachtelt) über member=… – klappt mit AD und OpenLDAP."""
+    seen, todo = set(), [user_dn]
+    while todo and depth > 0:
+        depth -= 1
+        nxt = []
+        for dn in todo:
+            conn.search(cfg["base_dn"], f"(|(member={_esc(dn)})(uniqueMember={_esc(dn)}))", attributes=["cn"])
+            for e in conn.entries:
+                g = e.entry_dn
+                if g.lower() not in seen:
+                    seen.add(g.lower())
+                    nxt.append(g)
+        todo = nxt
+    return seen
+
+
+def ldap_authenticate(cfg, username, password, detail=False):
+    if not cfg.get("server") or not cfg.get("base_dn"):
+        raise LoginError("Domänen-Anmeldung: Server und Basis-DN eintragen")
+    username = username.split("@")[0] if cfg.get("domain") and username.lower().endswith("@" + cfg["domain"].lower()) else username
+    flt = (cfg.get("user_filter") or LDAP_DEFAULT["user_filter"]).replace("{user}", _esc(username))
+    attrs = ["cn", "displayName", "sAMAccountName", "uid", "userAccountControl"]
+    if cfg.get("bind_user"):
+        # Dienstkonto sucht den Benutzer, dann Anmeldung mit dessen DN
+        svc = _bind(cfg, cfg["bind_user"], cfg.get("bind_password", ""))
+        svc.search(cfg["base_dn"], flt, attributes=attrs, size_limit=2)
+        if not svc.entries:
+            svc.unbind()
+            raise LoginError("Benutzername oder Passwort falsch")
+        entry = svc.entries[0]
+        _bind(cfg, entry.entry_dn, password).unbind()
+        conn = svc
+    else:
+        if not cfg.get("domain"):
+            raise LoginError("Domänen-Anmeldung: Domäne (z. B. firma.local) oder Dienstkonto eintragen")
+        conn = _bind(cfg, f"{username}@{cfg['domain']}", password)
+        conn.search(cfg["base_dn"], flt, attributes=attrs, size_limit=2)
+        if not conn.entries:
+            conn.unbind()
+            raise LoginError("Benutzer im Verzeichnis nicht gefunden (Basis-DN/Filter prüfen)")
+        entry = conn.entries[0]
+    try:
+        uac = int(entry.userAccountControl.value) if "userAccountControl" in entry and entry.userAccountControl.value else 0
+    except Exception:
+        uac = 0
+    if uac & 2:
+        conn.unbind()
+        raise LoginError("Domänenkonto ist deaktiviert")
+    groups = _groups_of(conn, cfg, entry.entry_dn)
+    role, resolved = None, {}
+    for r, key in (("admin", "group_admin"), ("bearbeiter", "group_editor"), ("betrachter", "group_viewer")):
+        dn = _group_dn(conn, cfg, cfg.get(key, ""))
+        resolved[r] = dn
+        if dn and dn.lower() in groups and (role is None or RANK[r] > RANK[role]):
+            role = r
+    conn.unbind()
+    if role is None and cfg.get("default_role") in ROLES:
+        role = cfg["default_role"]
+    def val(a):
+        return str(entry[a].value) if a in entry and entry[a].value else ""
+    name = val("sAMAccountName") or val("uid") or username
+    out = {"username": name, "display": val("displayName") or val("cn"), "role": role, "dn": entry.entry_dn}
+    if detail:
+        out["groups"] = sorted(groups)
+        out["group_dns"] = resolved
+        return out
+    if role is None:
+        raise LoginError("Keine Berechtigung: Benutzer ist in keiner der eingetragenen Gruppen")
+    return out
+
+
+# ---------- Ansichten ----------
+def _view_row(r):
+    d = dict(r)
+    d["items"] = json.loads(d["items"] or "[]")
+    d["split"] = bool(d["split"])
+    d["shared"] = bool(d["shared"])
+    return d
+
+
+def list_views():
+    with store._lock:
+        return [_view_row(r) for r in store.db().execute("SELECT * FROM views ORDER BY name COLLATE NOCASE")]
+
+
+def get_view(vid):
+    with store._lock:
+        r = store.db().execute("SELECT * FROM views WHERE id=?", (vid,)).fetchone()
+    return _view_row(r) if r else None
+
+
+def save_view(data, vid=None):
+    vals = (data["name"].strip(), data.get("target"), json.dumps(data.get("items", [])), int(data.get("range_s", 86400)),
+            int(bool(data.get("split", True))), int(bool(data.get("shared", True))))
+    with store._lock:
+        if vid:
+            store.db().execute("UPDATE views SET name=?,target=?,items=?,range_s=?,split=?,shared=? WHERE id=?", (*vals, vid))
+        else:
+            vid = store.db().execute("INSERT INTO views(name,target,items,range_s,split,shared) VALUES(?,?,?,?,?,?)", vals).lastrowid
+        store.db().commit()
+    return vid
+
+
+def delete_view(vid):
+    with store._lock:
+        store.db().execute("DELETE FROM views WHERE id=?", (vid,))
+        store.db().commit()
+
+
+def views_for(user):
+    vs = list_views()
+    if RANK.get(user["role"], 0) >= RANK["bearbeiter"]:
+        return vs
+    mine = set(user.get("views") or [])
+    return [v for v in vs if v["shared"] or v["id"] in mine]
+
+
+# ---------- Änderungsprotokoll ----------
+def audit(username, action, detail=""):
+    try:
+        with store._lock:
+            store.db().execute("INSERT INTO audit(ts,username,action,detail) VALUES(?,?,?,?)",
+                               (time.time(), username, action, detail[:500]))
+            # höchstens 5000 Einträge behalten
+            store.db().execute("DELETE FROM audit WHERE id <= (SELECT MAX(id) FROM audit) - 5000")
+            store.db().commit()
+    except Exception:
+        log.exception("Änderungsprotokoll")
+
+
+def list_audit(limit=300):
+    with store._lock:
+        return [dict(r) for r in store.db().execute("SELECT * FROM audit ORDER BY id DESC LIMIT ?", (limit,))]
+
+
+# ---------- Kommandozeile ----------
+def _cli(argv):
+    if len(argv) >= 3 and argv[0] == "set-password":
+        name, pw = argv[1], argv[2]
+        role = argv[3] if len(argv) > 3 else "admin"
+        if role not in ROLES:
+            print("Rolle muss admin, bearbeiter oder betrachter sein")
+            return 2
+        if pw_problem(pw):
+            print(pw_problem(pw))
+            return 2
+        u = get_user(username=name)
+        if u:
+            update_user(u["id"], {"pw_hash": hash_pw(pw), "role": role, "enabled": True, "source": "lokal"})
+            print(f"Passwort von „{name}“ gesetzt, Rolle {ROLE_LABEL[role]}.")
+        else:
+            create_user({"username": name, "pw_hash": hash_pw(pw), "role": role})
+            print(f"Benutzer „{name}“ angelegt, Rolle {ROLE_LABEL[role]}.")
+        audit("Kommandozeile", "Passwort gesetzt", name)
+        return 0
+    print(__doc__)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(_cli(sys.argv[1:]))

@@ -6,17 +6,19 @@ import csv
 import io
 import logging
 import os
+import re
 import secrets
+import sys
 from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field as PField
 
-from . import store
+from . import auth, store
 from .collector import browse_connection, manager, test_connection
 from .plugins import REGISTRY, load_plugins
 from .targets import TARGET_TYPES, targets
@@ -27,7 +29,7 @@ logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("datacollector")
 STATIC = os.path.join(os.path.dirname(__file__), "static")
-VERSION = "0.15.0"
+VERSION = "0.16.0"
 
 
 @asynccontextmanager
@@ -69,24 +71,365 @@ def _monitor_states():
 
 monitor = notify.Monitor(_monitor_states)
 
-WEB_USER = os.environ.get("WEBUI_USER", "admin")
-WEB_PASS = os.environ.get("WEBUI_PASSWORD", "")
+# ---------- Anmeldung und Rechte ----------
+COOKIE = "dc_session"
+LOCAL_COOKIE = "dc_local"
+PUBLIC_PATHS = {"/health", "/login", "/api/login", "/api/login-info", "/local-login", "/favicon.ico"}
+# Betrachter: nur Ansichten
+VIEWER_OK = [("GET", r"/ansicht"), ("GET", r"/api/me"), ("POST", r"/api/logout"), ("PUT", r"/api/me/password"),
+             ("GET", r"/api/views"), ("POST", r"/api/views/\d+/history")]
+# nur Admin
+ADMIN_ONLY = [("*", r"/api/users.*"), ("*", r"/api/auth/.*"), ("GET", r"/api/audit"),
+              ("POST", r"/api/targets.*"), ("PUT", r"/api/targets/.*"), ("DELETE", r"/api/targets/.*"),
+              ("*", r"/api/notify.*"), ("PUT", r"/api/buffer"), ("GET", r"/api/export"), ("POST", r"/api/import"),
+              ("*", r"/api/web-access")]
+# Aufrufe, die nur lesen, obwohl sie POST sind (nicht ins Änderungsprotokoll)
+READ_POSTS = [r"/api/history", r"/api/views/\d+/history", r"/api/connections/\d+/test", r"/api/connections/\d+/browse",
+              r"/api/targets/test", r"/api/notify/test", r"/api/auth/ldap/test", r"/api/login", r"/api/logout"]
+
+
+def _match(rules, method, path):
+    return any((m == "*" or m == method) and re.fullmatch(rx, path) for m, rx in rules)
+
+
+def _client_ip(request: Request) -> str:
+    return request.client.host if request.client else "?"
+
+
+def _current_user(request: Request):
+    if not auth.auth_active():
+        return auth.anonymous_admin()
+    if auth.local_token() and _client_ip(request) in ("127.0.0.1", "::1") and \
+            secrets.compare_digest(request.cookies.get(LOCAL_COOKIE, ""), auth.local_token()):
+        return auth.local_window_admin()
+    u = auth.session_user(request.cookies.get(COOKIE))
+    if u:
+        return u
+    hdr = request.headers.get("authorization", "")
+    if hdr.lower().startswith("basic "):  # für Skripte/API-Zugriffe
+        try:
+            name, _, pw = base64.b64decode(hdr[6:]).decode().partition(":")
+        except Exception:
+            return None
+        key = f"basic:{_client_ip(request)}"
+        if auth.locked(key):
+            return None
+        try:
+            u = auth.login(name, pw)
+            auth.cleared(key)
+            return u
+        except auth.LoginError:
+            auth.failed(key)
+    return None
+
+
+AUDIT_TEXT = [
+    (r"/api/connections", "Verbindung angelegt"), (r"/api/connections/bulk-update", "Verbindungen gemeinsam geändert"),
+    (r"/api/connections/\d+", "Verbindung geändert/gelöscht"), (r"/api/connections/\d+/(start|stop)", "Verbindung gestartet/gestoppt"),
+    (r"/api/connections/\d+/variables.*", "Variablen geändert"), (r"/api/variables/\d+", "Variable geändert/gelöscht"),
+    (r"/api/targets.*", "Datenbank geändert"), (r"/api/notify.*", "Benachrichtigung geändert"),
+    (r"/api/buffer", "Puffer geändert"), (r"/api/import", "Konfiguration eingespielt"),
+    (r"/api/users.*", "Benutzer geändert"), (r"/api/auth/.*", "Domänen-Anmeldung geändert"),
+    (r"/api/views.*", "Ansicht geändert"), (r"/api/me/password", "eigenes Passwort geändert"),
+    (r"/api/web-access", "Web-Zugang geändert"),
+]
+
+
+def _audit_text(path):
+    for rx, t in reversed(AUDIT_TEXT):
+        if re.fullmatch(rx, path):
+            return t
+    return "Änderung"
 
 
 @app.middleware("http")
-async def basic_auth(request: Request, call_next):
-    if WEB_PASS and request.url.path != "/health":
-        hdr = request.headers.get("authorization", "")
-        ok = False
-        if hdr.lower().startswith("basic "):
-            try:
-                user, _, pw = base64.b64decode(hdr[6:]).decode().partition(":")
-                ok = secrets.compare_digest(user, WEB_USER) and secrets.compare_digest(pw, WEB_PASS)
-            except Exception:
-                ok = False
-        if not ok:
-            return Response(status_code=401, headers={"WWW-Authenticate": 'Basic realm="Datencollector"'})
-    return await call_next(request)
+async def auth_mw(request: Request, call_next):
+    path, method = request.url.path, request.method
+    if path in PUBLIC_PATHS or path.startswith("/static/"):
+        return await call_next(request)
+    user = await run_in_threadpool(_current_user, request)
+    if user is None:
+        if path.startswith("/api/"):
+            return JSONResponse({"detail": "Bitte anmelden"}, status_code=401)
+        from urllib.parse import quote
+        return RedirectResponse("/login?next=" + quote(path), status_code=303)
+    role = user["role"]
+    if role == "betrachter" and not _match(VIEWER_OK, method, path):
+        if path == "/":
+            return RedirectResponse("/ansicht", status_code=303)
+        return JSONResponse({"detail": "Keine Berechtigung (Betrachter)"}, status_code=403)
+    if role == "bearbeiter" and _match(ADMIN_ONLY, method, path):
+        return JSONResponse({"detail": "Keine Berechtigung (nur Admin)"}, status_code=403)
+    # einfacher CSRF-Schutz: ändernde Aufrufe mit Sitzungs-Cookie brauchen den Kopf X-DC
+    if method not in ("GET", "HEAD", "OPTIONS") and user["source"] not in ("offen",) \
+            and not request.headers.get("authorization") and request.headers.get("x-dc") != "1":
+        return JSONResponse({"detail": "Anfrage abgelehnt (X-DC fehlt)"}, status_code=403)
+    request.state.user = user
+    resp = await call_next(request)
+    if method in ("POST", "PUT", "DELETE") and resp.status_code < 400 and not any(re.fullmatch(rx, path) for rx in READ_POSTS):
+        await run_in_threadpool(auth.audit, user["username"], _audit_text(path), f"{method} {path}")
+    return resp
+
+
+def _user(request: Request):
+    return getattr(request.state, "user", None) or auth.anonymous_admin()
+
+
+class LoginIn(BaseModel):
+    username: str
+    password: str
+
+
+@app.post("/api/login")
+async def api_login(li: LoginIn, request: Request):
+    ip = _client_ip(request)
+    for key in (f"ip:{ip}", f"user:{li.username.strip().lower()}"):
+        wait = auth.locked(key)
+        if wait:
+            raise HTTPException(429, f"Zu viele Fehlversuche. Bitte in {int(wait // 60) + 1} min erneut versuchen.")
+    try:
+        u = await run_in_threadpool(auth.login, li.username, li.password)
+    except auth.LoginError as e:
+        auth.failed(f"ip:{ip}")
+        auth.failed(f"user:{li.username.strip().lower()}")
+        await run_in_threadpool(auth.audit, li.username.strip()[:60] or "?", "Anmeldung fehlgeschlagen", f"{ip}: {e}")
+        raise HTTPException(401, str(e))
+    auth.cleared(f"ip:{ip}")
+    auth.cleared(f"user:{li.username.strip().lower()}")
+    if u["id"] == 0:  # Notfall-Admin aus WEBUI_PASSWORD: Datensatz anlegen bzw. wieder freischalten
+        ex = auth.get_user(username=u["username"])
+        if ex is None:
+            uid = auth.create_user({"username": u["username"], "display": "Admin", "pw_hash": auth.hash_pw(li.password), "role": "admin"})
+            u = auth.get_user(uid)
+        else:
+            auth.update_user(ex["id"], {"role": "admin", "enabled": True})
+            u = auth.get_user(ex["id"])
+    tok = auth.new_session(u["id"])
+    await run_in_threadpool(auth.audit, u["username"], "Anmeldung", ip)
+    resp = JSONResponse({"ok": True, "role": u["role"], "home": "/ansicht" if u["role"] == "betrachter" else "/"})
+    secure = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
+    resp.set_cookie(COOKIE, tok, httponly=True, samesite="lax", secure=secure, max_age=int(auth.SESSION_S))
+    return resp
+
+
+@app.get("/api/login-info")
+def login_info():
+    return {"ldap": bool(auth.ldap_settings().get("enabled"))}
+
+
+@app.post("/api/logout")
+def api_logout(request: Request):
+    auth.end_session(request.cookies.get(COOKIE))
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie(COOKIE)
+    resp.delete_cookie(LOCAL_COOKIE)
+    return resp
+
+
+@app.get("/local-login")
+def local_login(request: Request, t: str = ""):
+    """Windows-Fenster: meldet sich mit dem nur im Programm bekannten Schlüssel an."""
+    resp = RedirectResponse("/", status_code=303)
+    if auth.local_token() and t and _client_ip(request) in ("127.0.0.1", "::1") and secrets.compare_digest(t, auth.local_token()):
+        resp.set_cookie(LOCAL_COOKIE, t, httponly=True, samesite="strict")
+    return resp
+
+
+@app.get("/api/me")
+def api_me(request: Request):
+    u = _user(request)
+    return {"user": auth.public_user(u), "role": u["role"], "role_label": auth.ROLE_LABEL[u["role"]],
+            "auth_active": auth.auth_active(), "ldap": bool(auth.ldap_settings().get("enabled")),
+            "windows": sys.platform == "win32", "version": VERSION,
+            "can_change_password": u["source"] == "lokal" and u["id"] != 0}
+
+
+class PwChange(BaseModel):
+    old: str
+    new: str
+
+
+@app.put("/api/me/password")
+def change_own_pw(p_: PwChange, request: Request):
+    u = _user(request)
+    if u["source"] != "lokal" or not u["id"]:
+        raise HTTPException(400, "Das Passwort dieses Kontos wird hier nicht verwaltet")
+    if not auth.check_pw(p_.old, u["pw_hash"]):
+        raise HTTPException(400, "Bisheriges Passwort falsch")
+    if auth.pw_problem(p_.new):
+        raise HTTPException(400, auth.pw_problem(p_.new))
+    auth.update_user(u["id"], {"pw_hash": auth.hash_pw(p_.new)})
+    tok = auth.new_session(u["id"])
+    resp = JSONResponse({"ok": True})
+    resp.set_cookie(COOKIE, tok, httponly=True, samesite="lax", max_age=int(auth.SESSION_S))
+    return resp
+
+
+# ---------- Benutzerverwaltung (Admin) ----------
+class UserIn(BaseModel):
+    username: str = ""
+    display: str = ""
+    password: str = ""
+    role: str = "betrachter"
+    enabled: bool = True
+    views: list[int] = []
+
+
+@app.get("/api/users")
+def users_list():
+    return {"users": [auth.public_user(u) for u in auth.list_users()],
+            "views": [{"id": v["id"], "name": v["name"], "shared": v["shared"]} for v in auth.list_views()],
+            "env_admin": bool(auth.ENV_PASS)}
+
+
+@app.post("/api/users")
+def users_create(u: UserIn, request: Request):
+    name = u.username.strip()
+    if not name or any(ch in name for ch in "\\/@ "):
+        raise HTTPException(400, "Benutzername ohne Leerzeichen, \\, / und @ eingeben")
+    if u.role not in auth.ROLES:
+        raise HTTPException(400, "Unbekannte Rolle")
+    if auth.get_user(username=name):
+        raise HTTPException(400, "Benutzer existiert bereits")
+    if auth.pw_problem(u.password):
+        raise HTTPException(400, auth.pw_problem(u.password))
+    first = not auth.auth_active()
+    if first and u.role != "admin":
+        raise HTTPException(400, "Der erste Benutzer muss ein Admin sein – sonst kommt niemand mehr in die Einstellungen")
+    uid = auth.create_user({"username": name, "display": u.display, "pw_hash": auth.hash_pw(u.password),
+                            "role": u.role, "enabled": u.enabled, "views": u.views})
+    out = {"id": uid, "login_required": first}
+    resp = JSONResponse(out)
+    if first:  # wer gerade den ersten Admin anlegt, bleibt gleich angemeldet
+        resp.set_cookie(COOKIE, auth.new_session(uid), httponly=True, samesite="lax", max_age=int(auth.SESSION_S))
+    return resp
+
+
+@app.put("/api/users/{uid}")
+def users_update(uid: int, u: UserIn, request: Request):
+    ex = auth.get_user(uid)
+    if not ex:
+        raise HTTPException(404, "Benutzer nicht gefunden")
+    data = {"display": u.display, "enabled": u.enabled, "views": u.views}
+    if ex["source"] == "lokal":
+        if u.role not in auth.ROLES:
+            raise HTTPException(400, "Unbekannte Rolle")
+        data["role"] = u.role
+        if u.password:
+            if auth.pw_problem(u.password):
+                raise HTTPException(400, auth.pw_problem(u.password))
+            data["pw_hash"] = auth.hash_pw(u.password)
+    losing_admin = ex["role"] == "admin" and (data.get("role", "admin") != "admin" or not u.enabled)
+    if losing_admin and not auth.admin_count(exclude=uid) and not auth.ENV_PASS:
+        raise HTTPException(400, "Mindestens ein aktiver Admin muss bleiben")
+    auth.update_user(uid, data)
+    return {"ok": True}
+
+
+@app.delete("/api/users/{uid}")
+def users_delete(uid: int, request: Request):
+    ex = auth.get_user(uid)
+    if not ex:
+        raise HTTPException(404, "Benutzer nicht gefunden")
+    if ex["role"] == "admin" and not auth.admin_count(exclude=uid) and not auth.ENV_PASS:
+        raise HTTPException(400, "Der letzte Admin kann nicht gelöscht werden")
+    if ex["id"] == _user(request).get("id"):
+        raise HTTPException(400, "Das eigene Konto kann nicht gelöscht werden")
+    auth.delete_user(uid)
+    return {"ok": True}
+
+
+@app.get("/api/audit")
+def audit_list(limit: int = 300):
+    return auth.list_audit(min(max(limit, 1), 5000))
+
+
+# ---------- Domänen-Anmeldung (Admin) ----------
+class LdapIn(BaseModel):
+    enabled: bool = False
+    server: str = ""
+    security: str = "ldaps"
+    verify_tls: bool = True
+    domain: str = ""
+    base_dn: str = ""
+    bind_user: str = ""
+    bind_password: str = ""
+    user_filter: str = ""
+    group_admin: str = ""
+    group_editor: str = ""
+    group_viewer: str = ""
+    default_role: str = ""
+
+
+def _ldap_merge(l: LdapIn):
+    d = l.model_dump()
+    if d["bind_password"] == SECRET:
+        d["bind_password"] = auth.ldap_settings().get("bind_password", "")
+    if d["security"] not in ("ldaps", "starttls", "keine"):
+        raise HTTPException(400, "Verschlüsselung: ldaps, starttls oder keine")
+    if d["default_role"] not in ("", *auth.ROLES):
+        raise HTTPException(400, "Unbekannte Standardrolle")
+    d["user_filter"] = d["user_filter"].strip() or auth.LDAP_DEFAULT["user_filter"]
+    if "{user}" not in d["user_filter"]:
+        raise HTTPException(400, "Der Benutzerfilter muss {user} enthalten")
+    return d
+
+
+@app.get("/api/auth/ldap")
+def ldap_get():
+    d = auth.ldap_settings()
+    d["bind_password"] = SECRET if d.get("bind_password") else ""
+    return d
+
+
+@app.put("/api/auth/ldap")
+def ldap_put(l: LdapIn):
+    d = _ldap_merge(l)
+    if d["enabled"]:
+        if not d["server"] or not d["base_dn"]:
+            raise HTTPException(400, "Server und Basis-DN eintragen")
+        if not auth.admin_count() and not auth.ENV_PASS:
+            raise HTTPException(400, "Zuerst einen lokalen Admin anlegen (Rückfallebene, falls die Domäne nicht erreichbar ist)")
+    store.set_setting("ldap", d)
+    return {"ok": True}
+
+
+class LdapTest(BaseModel):
+    settings: LdapIn
+    username: str
+    password: str
+
+
+@app.post("/api/auth/ldap/test")
+async def ldap_test(t: LdapTest):
+    cfg = _ldap_merge(t.settings)
+    try:
+        info = await run_in_threadpool(auth.ldap_authenticate, cfg, t.username.split("\\")[-1].strip(), t.password, True)
+    except auth.LoginError as e:
+        return {"ok": False, "error": str(e)}
+    except Exception as e:
+        return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+    return {"ok": True, **info}
+
+
+# ---------- Web-Zugang im Netzwerk (Windows) ----------
+class WebAccess(BaseModel):
+    enabled: bool = False
+    port: int = PField(8090, ge=1, le=65535)
+
+
+@app.get("/api/web-access")
+def web_access_get():
+    return {**{"enabled": False, "port": 8090}, **(store.get_setting("web_access", {}) or {}),
+            "windows": sys.platform == "win32"}
+
+
+@app.put("/api/web-access")
+def web_access_put(w: WebAccess):
+    if w.enabled and not auth.auth_active():
+        raise HTTPException(400, "Zuerst einen Admin-Benutzer anlegen – ohne Anmeldung wird kein Netzwerkzugang geöffnet")
+    store.set_setting("web_access", w.model_dump())
+    return {"ok": True, "restart": True}
 
 
 # ---------- Modelle ----------
@@ -591,23 +934,106 @@ class HistoryQuery(BaseModel):
     points: int = PField(800, ge=50, le=5000)
 
 
-@app.post("/api/history")
-async def history(q: HistoryQuery):
-    t = store.get_target(q.target)
+async def _history(target_id, connection, measurement, fields, start, end, points):
+    t = store.get_target(target_id)
     if not t:
         raise HTTPException(404, "Datenbank nicht gefunden")
-    if not q.fields:
-        return {"series": {}}
-    span = max(1.0, q.end - q.start)
-    bucket = max(1, int(span / q.points))
+    if not fields:
+        return {}, 1
+    span = max(1.0, end - start)
+    bucket = max(1, int(span / points))
     tgt = TARGET_TYPES[t["type"]](t["params"])
     try:
-        data = await run_in_threadpool(tgt.history, q.measurement, q.connection, q.fields, q.start, q.end, bucket)
+        data = await run_in_threadpool(tgt.history, measurement, connection, fields, start, end, bucket)
     except Exception as e:
         raise HTTPException(400, f"{type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}"[:500])
     finally:
         tgt.close()
+    return data, bucket
+
+
+@app.post("/api/history")
+async def history(q: HistoryQuery):
+    data, bucket = await _history(q.target, q.connection, q.measurement, q.fields, q.start, q.end, q.points)
     return {"series": data, "bucket_s": bucket}
+
+
+# ---------- Voreingestellte Ansichten ----------
+class ViewItem(BaseModel):
+    c: str          # Verbindung
+    m: str          # Measurement
+    f: str          # Variable (Feld)
+
+
+class ViewIn(BaseModel):
+    name: str
+    target: int
+    items: list[ViewItem] = PField(min_length=1, max_length=8)
+    range_s: int = PField(86400, ge=60, le=10 * 366 * 86400)
+    split: bool = True
+    shared: bool = True
+
+
+@app.get("/api/views")
+def views_list(request: Request):
+    tn = {t["id"]: t["name"] for t in store.list_targets()}
+    return [{**v, "target_name": tn.get(v["target"], "?")} for v in auth.views_for(_user(request))]
+
+
+def _check_view(v: ViewIn, vid=None):
+    if not v.name.strip():
+        raise HTTPException(400, "Name eingeben")
+    if not store.get_target(v.target):
+        raise HTTPException(400, "Datenbank nicht gefunden")
+    for x in auth.list_views():
+        if x["name"].lower() == v.name.strip().lower() and x["id"] != vid:
+            raise HTTPException(400, "Eine Ansicht mit diesem Namen gibt es schon")
+
+
+@app.post("/api/views")
+def views_create(v: ViewIn):
+    _check_view(v)
+    return {"id": auth.save_view(v.model_dump())}
+
+
+@app.put("/api/views/{vid}")
+def views_update(vid: int, v: ViewIn):
+    if not auth.get_view(vid):
+        raise HTTPException(404, "Ansicht nicht gefunden")
+    _check_view(v, vid)
+    auth.save_view(v.model_dump(), vid)
+    return {"ok": True}
+
+
+@app.delete("/api/views/{vid}")
+def views_delete(vid: int):
+    auth.delete_view(vid)
+    for u in auth.list_users():
+        if vid in u["views"]:
+            auth.update_user(u["id"], {"views": [x for x in u["views"] if x != vid]})
+    return {"ok": True}
+
+
+class ViewRange(BaseModel):
+    start: float
+    end: float
+    points: int = PField(800, ge=50, le=5000)
+
+
+@app.post("/api/views/{vid}/history")
+async def views_history(vid: int, r: ViewRange, request: Request):
+    v = next((x for x in auth.views_for(_user(request)) if x["id"] == vid), None)
+    if not v:
+        raise HTTPException(404, "Ansicht nicht gefunden oder nicht freigegeben")
+    groups = {}
+    for i, it in enumerate(v["items"]):
+        groups.setdefault((it["c"], it["m"]), []).append((i, it["f"]))
+    out, bucket = {}, 1
+    for (c, m), lst in groups.items():
+        data, bucket = await _history(v["target"], c, m, [f for _, f in lst], r.start, r.end, r.points)
+        for i, f in lst:
+            out[str(i)] = data.get(f, [])
+    return {"series": out, "bucket_s": bucket}
 
 
 # ---------- Benachrichtigung ----------
@@ -716,4 +1142,14 @@ app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
 @app.get("/")
 def index():
-    return FileResponse(os.path.join(STATIC, "index.html"))
+    return FileResponse(os.path.join(STATIC, "index.html"), headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/login")
+def login_page():
+    return FileResponse(os.path.join(STATIC, "login.html"), headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/ansicht")
+def viewer_page():
+    return FileResponse(os.path.join(STATIC, "ansicht.html"), headers={"Cache-Control": "no-cache"})

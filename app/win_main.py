@@ -102,6 +102,35 @@ def run_server(port: int, host: str):
     return server, t
 
 
+def start_network_server(internal_port: int, internal_host: str = "127.0.0.1"):
+    """Zusätzlicher Web-Zugang im Netzwerk (Einstellung „Web-Zugang“ im Reiter Benutzer).
+    Gleiche App, eigener Port, ohne zweiten Start des Collectors (lifespan aus)."""
+    try:
+        import uvicorn
+        from app import auth, store
+        from app.main import app
+        cfg = store.get_setting("web_access", {}) or {}
+        if not cfg.get("enabled"):
+            return None
+        port = int(cfg.get("port") or 8090)
+        if not auth.auth_active():
+            logging.warning("Web-Zugang im Netzwerk nicht gestartet: es ist noch kein Benutzer angelegt")
+            return None
+        if internal_host != "127.0.0.1" and port == internal_port:
+            return None  # läuft schon im Netzwerk auf diesem Port
+        if not port_free(port):
+            logging.error("Web-Zugang: Port %s ist belegt", port)
+            return None
+        config = uvicorn.Config(app, host="0.0.0.0", port=port, log_config=None, access_log=False, lifespan="off")
+        server = uvicorn.Server(config)
+        threading.Thread(target=server.run, name="uvicorn-netz", daemon=True).start()
+        logging.info("Web-Zugang im Netzwerk auf Port %s", port)
+        return server
+    except Exception:
+        logging.exception("Web-Zugang im Netzwerk")
+        return None
+
+
 def wait_ready(url: str, timeout: float = 30) -> bool:
     end = time.time() + timeout
     while time.time() < end:
@@ -252,7 +281,21 @@ def main():
     ap.add_argument("--service-user", help="Dienstkonto, z. B. FIRMA\\svc-collector oder FIRMA\\gmsa-collector$ (Standard: LocalSystem)")
     ap.add_argument("--service-password", help="Passwort des Dienstkontos (bei gMSA weglassen)")
     ap.add_argument("--quiet", action="store_true", help="keine Meldungsfenster (für Skripte)")
+    ap.add_argument("--set-password", nargs=2, metavar=("BENUTZER", "PASSWORT"),
+                    help="Notfall: lokalen Admin anlegen bzw. Passwort zurücksetzen")
     args = ap.parse_args()
+
+    if args.set_password:
+        from app import win_service as _ws
+        ddir = _ws.service_data_dir() if _ws.status() else args.data
+        setup_env_and_logging(ddir)
+        import contextlib, io
+        from app import auth
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = auth._cli(["set-password", *args.set_password, "admin"])
+        (print if args.quiet else info_box)(buf.getvalue().strip() + f"\nDaten: {ddir}")
+        return code
 
     from app import win_service
     if args.service_run:
@@ -319,11 +362,16 @@ def main():
         message_box(f"Interner Port {args.port} ist belegt. Programm mit --port <andere Nummer> starten.")
         return 1
 
+    # Schlüssel, mit dem sich das eigene Fenster ohne Passwort anmeldet (nur diesem Prozess bekannt)
+    import secrets
+    local_token = secrets.token_urlsafe(32)
+    os.environ["DATACOLLECTOR_LOCAL_TOKEN"] = local_token
     server, thread = run_server(args.port, "127.0.0.1")
     url = f"http://127.0.0.1:{args.port}"
     if not wait_ready(url):
         message_box("Der Collector ist nicht gestartet. Details im Log:\n" + os.path.join(args.data, "datacollector.log"))
         return 1
+    net_server = None if args.selftest else start_network_server(args.port)
 
     if args.selftest:
         import json
@@ -341,7 +389,7 @@ def main():
             ok_gui = False
         drivers = {}
         for mod in ("pymssql", "pymysql", "psycopg", "s7commplus", "s7", "pymodbus", "paho.mqtt.client", "influxdb_client", "asyncua.sync",
-                    "win32serviceutil", "servicemanager", "apprise", "requests", "requests.auth", "pysnmp.hlapi.v3arch.asyncio", "serial", "serial.urlhandler.protocol_socket"):
+                    "win32serviceutil", "servicemanager", "apprise", "requests", "requests.auth", "pysnmp.hlapi.v3arch.asyncio", "serial", "serial.urlhandler.protocol_socket", "ldap3"):
             try:
                 __import__(mod)
                 drivers[mod] = "ok"
@@ -372,7 +420,9 @@ def main():
         except KeyboardInterrupt:
             server.should_exit = True
     else:
-        gui(url, server, args.data, args.minimized)
+        gui(url + "/local-login?t=" + local_token, server, args.data, args.minimized)
+    if net_server is not None:
+        net_server.should_exit = True
     thread.join(10)
     return 0
 

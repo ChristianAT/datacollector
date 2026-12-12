@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Anmelden – Datencollector</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="loginpage">
+<form id="loginForm" class="card loginbox">
+  <h1>Datencollector</h1>
+  <label>Benutzername<input name="username" autocomplete="username" autofocus required></label>
+  <label>Passwort<input name="password" type="password" autocomplete="current-password" required></label>
+  <p class="help" id="ldapHint" hidden>Mit Domänenkonto anmelden: nur den Benutzernamen (ohne Domäne) oder DOMÄNE\name eingeben.</p>
+  <button class="primary wide">Anmelden</button>
+  <p class="error" id="loginErr"></p>
+</form>
+<script>
+"use strict";
+const f = document.getElementById("loginForm");
+f.onsubmit = async e => {
+  e.preventDefault();
+  const err = document.getElementById("loginErr");
+  err.textContent = "";
+  const r = await fetch("/api/login", {method: "POST", headers: {"Content-Type": "application/json", "X-DC": "1"},
+    body: JSON.stringify({username: f.username.value, password: f.password.value})});
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) { err.textContent = d.detail || "Anmeldung fehlgeschlagen"; f.password.select(); return; }
+  const next = new URLSearchParams(location.search).get("next");
+  location.href = next && next.startsWith("/") && !next.startsWith("//") && d.role !== "betrachter" ? next : d.home;
+};
+fetch("/api/login-info").then(r => r.json()).then(d => { document.getElementById("ldapHint").hidden = !d.ldap; }).catch(() => {});
+fetch("/api/me").then(r => r.ok ? r.json() : null).then(d => {
+  if (d && (!d.auth_active || d.user)) location.href = d.role === "betrachter" ? "/ansicht" : "/";
+}).catch(() => {});
+</script>
+</body>
+</html>

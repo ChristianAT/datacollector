@@ -4,6 +4,7 @@ Liest Werte aus Geräten und schreibt sie in eine oder mehrere Datenbanken. Läu
 
 * **Quellen (Verbindungen):** Siemens S7 (S7CommPlus), Siemens S7 (PUT/GET), Modbus TCP mit Gerätevorlagen (SMA, Fronius, SolarEdge/SunSpec, Eastron, Wallboxen KEBA, Alfen, Phoenix/Wallbe, Webasto, Mennekes), Modbus RTU (RS485), MQTT, OPC UA, SNMP, Fronius (Solar API), KEBA-Wallbox (UDP), go-e Charger, evcc, HTTP/REST (JSON), Shelly, Tasmota, Home Assistant, IP-Symcon, Stromzähler-Lesekopf (SML/D0, USB/TCP/WLAN), Wasserzähler (AI-on-the-Edge), SQL-Abfragen (MSSQL/MariaDB/PostgreSQL), Simulator
 * **Ziele (Datenbanken):** InfluxDB 2.x, Microsoft SQL Server, MariaDB/MySQL, PostgreSQL – pro Verbindung auswählbar
+* **Verlauf und Benutzer:** Diagramme direkt aus der Datenbank, voreingestellte Ansichten für Betrachter im Browser, Benutzerverwaltung mit Rollen (Admin/Bearbeiter/Betrachter) und Anmeldung mit Active-Directory-Konto
 
 Alles wird über die Weboberfläche eingerichtet: Verbindung anlegen, Variablen wählen, starten.
 
@@ -16,6 +17,7 @@ Alles wird über die Weboberfläche eingerichtet: Verbindung anlegen, Variablen 
 | `app/targets.py` | Schreibziele (InfluxDB, MSSQL, MariaDB, PostgreSQL), je Ziel eigener Schreib-Thread und Puffer |
 | `app/diskqueue.py` | Festplatten-Puffer bei Datenbank-Ausfall (`/data/puffer/`) |
 | `app/notify.py` | Benachrichtigungen bei Störungen |
+| `app/auth.py` | Benutzer, Rollen, Anmeldung (lokal und Active Directory/LDAP), Ansichten, Änderungsprotokoll |
 | `app/store.py` | Konfiguration in SQLite unter `/data/collector.db` |
 | `app/plugins/` | Verbindungstypen. Jede Datei = ein Typ, wird automatisch geladen |
 | `app/static/` | Weboberfläche |
@@ -35,7 +37,7 @@ Bei jedem Push auf `main` baut GitHub Actions das Image `ghcr.io/badfrog18/datac
    wget -O /boot/config/plugins/dockerMan/templates-user/my-Datencollector.xml \
      https://raw.githubusercontent.com/badfrog18/datacollector/main/unraid/datacollector.xml
    ```
-2. Unraid: **Docker → Container hinzufügen → Vorlage „Datencollector“**. Port (Standard 8090) und optional ein WebUI-Passwort setzen, anwenden.
+2. Unraid: **Docker → Container hinzufügen → Vorlage „Datencollector“**. Port (Standard 8090) setzen, anwenden. Danach in der WebUI im Reiter **Benutzer** den ersten Admin anlegen (siehe *Benutzer und Anmeldung*). Das Feld *WebUI Passwort* der Vorlage ist nur noch ein Notfall-Zugang und kann leer bleiben.
 3. WebUI öffnen: `http://<unraid-ip>:8090`
 
 **Update:** In Unraid im Docker-Reiter „Nach Updates suchen“ und beim Container „Update anwenden“ klicken (oder „Aktualisierung erzwingen“). Danach die Weboberfläche mit Strg+F5 neu laden. Die Konfiguration bleibt in `/mnt/user/appdata/datacollector`. Die laufende Version steht unter `http://<unraid-ip>:8090/api/status`.
@@ -106,6 +108,45 @@ Standardmäßig wird jeder gelesene Wert geschrieben (jede Abfrage). In den Verb
 ## Verlauf (Datenbank-Viewer)
 
 Reiter **Verlauf**: Datenbank wählen, links bis zu 8 Variablen anhaken, Zeitraum wählen (1 h … 1 Jahr). Die Werte werden direkt aus InfluxDB, MSSQL, MariaDB oder PostgreSQL gelesen und auf ca. 1 Punkt pro Bildschirmpixel gemittelt, damit auch ein Jahr flott lädt. Im Diagramm Bereich aufziehen = Zoom, Doppelklick = zurück; beim Überfahren der Kurve zeigt ein Feld neben dem Mauszeiger Zeit und Wert (zusätzlich in der Legende); *CSV* exportiert die angezeigten Daten. Standardmäßig bekommt jede Variable ein eigenes Diagramm (unterschiedliche Einheiten), abschaltbar.
+
+### Voreingestellte Ansichten (für Betrachter)
+
+Im Reiter **Verlauf** Datenbank und Variablen wählen und **Als Ansicht speichern …**: Name, Standard-Zeitraum, ein oder mehrere Diagramme. Freigabe *für alle Betrachter* oder nur für ausgewählte Betrachter. Über *– Ansicht laden –* lässt sich eine Ansicht wieder öffnen, ändern (gleicher Name überschreibt) oder löschen.
+
+Betrachter melden sich im Browser an und landen auf **`/ansicht`**: links die freigegebenen Ansichten, rechts die Diagramme. Sie können nur den **Zeitraum** ändern (1 h … 1 Jahr, *Von/bis*, mit der Maus zoomen, Doppelklick = zurück), Auto-Aktualisierung einschalten und die Werte als CSV laden. Variablen, Verbindungen und Einstellungen sehen sie nicht; der Server liefert ihnen nur die Daten der freigegebenen Ansichten. Direktlink auf eine Ansicht: `http://<server>:8090/ansicht#<Nr>`.
+
+## Benutzer und Anmeldung
+
+Gilt für alle Versionen (Docker/Unraid, Raspberry Pi, Windows). Solange kein Benutzer angelegt ist, ist die Oberfläche **ohne Anmeldung** offen (gelber Hinweis oben). Im Reiter **Benutzer** den ersten Benutzer anlegen – er muss **Admin** sein; ab dann ist die Anmeldung aktiv.
+
+| Rolle | darf |
+|---|---|
+| **Admin** | alles: Verbindungen, Variablen, Datenbanken, Benachrichtigung, Sicherung, Benutzer, Domänen-Anmeldung |
+| **Bearbeiter** | Verbindungen, Variablen, Verlauf und Ansichten (keine Datenbanken, Benachrichtigung, Sicherung, Benutzer) |
+| **Betrachter** | nur die freigegebenen Ansichten unter `/ansicht`, Zeitraum frei wählbar |
+
+* Benutzer anlegen, sperren, Passwort zurücksetzen, Rolle ändern; jeder kann sein eigenes Passwort ändern (mind. 8 Zeichen). Passwörter werden nur als Hash gespeichert (PBKDF2).
+* Nach 5 Fehlversuchen ist der Benutzername 5 Minuten gesperrt (20 Fehlversuche je IP-Adresse). Sitzungen laufen nach 12 h ohne Nutzung ab (`SESSION_HOURS`).
+* **Änderungsprotokoll:** Anmeldungen, Fehlversuche und jede Änderung mit Benutzer und Zeit (die letzten 5000 Einträge).
+* Der letzte aktive Admin kann nicht gelöscht, gesperrt oder herabgestuft werden.
+* Skripte/Programme können die API weiter mit HTTP-Basic-Anmeldung (`-u benutzer:passwort`) aufrufen.
+* **Notfall-Zugang:** `WEBUI_USER`/`WEBUI_PASSWORD` (Unraid-Vorlage, `docker-compose.yml`, `/etc/default/datacollector`) funktionieren immer als Admin, auch wenn die Domäne nicht erreichbar ist. Leer lassen, wenn nicht gebraucht. Passwort vergessen ohne Notfall-Zugang:
+  * Docker: `docker exec datacollector python -m app.auth set-password <benutzer> <neues-passwort>`
+  * Raspberry Pi: `sudo -u datacollector env COLLECTOR_DB=/var/lib/datacollector/collector.db /opt/datacollector/venv/bin/python -m app.auth set-password <benutzer> <neues-passwort>` (im Ordner `/opt/datacollector`)
+  * Windows: `Datencollector.exe --set-password <benutzer> <neues-passwort>` (beim Dienst als Administrator)
+* Für den Zugriff aus dem Internet einen Reverse-Proxy mit HTTPS davorschalten (z. B. Nginx Proxy Manager/SWAG auf Unraid); die Anmeldung erkennt HTTPS und setzt das Cookie dann *secure*.
+
+### Anmeldung mit Domänenkonto (Active Directory)
+
+Reiter **Benutzer → Anmeldung mit Domänenkonto**:
+
+* **Domänencontroller** (z. B. `dc01.firma.local`), **Verschlüsselung** LDAPS (Port 636) oder STARTTLS (Port 389), **Domäne** `firma.local`, **Basis-DN** `DC=firma,DC=local`.
+* **AD-Gruppen** für Admin, Bearbeiter und Betrachter eintragen (Name oder DN, verschachtelte Gruppen zählen mit). Wer in keiner Gruppe ist, kommt nicht hinein – außer unter *Ohne passende Gruppe* ist eine Rolle gewählt. Gesperrte AD-Konten werden abgewiesen.
+* Mit **Anmeldung testen** prüfen, welche Rolle ein Benutzer bekommt und in welchen Gruppen er ist.
+* Benutzer melden sich mit `benutzer`, `FIRMA\benutzer` oder `benutzer@firma.local` und ihrem Windows-Passwort an. Beim ersten Mal erscheinen sie in der Benutzerliste (Herkunft *Domäne*); die Rolle kommt bei jeder Anmeldung aus den Gruppen, zusätzliche Ansichten können dort freigegeben werden.
+* Ein **Dienstkonto** ist nur nötig, wenn normale Benutzer das Verzeichnis nicht lesen dürfen oder bei OpenLDAP/anderen LDAP-Servern (dann Benutzerfilter z. B. `(uid={user})`).
+* **Zertifikat:** Windows nutzt die Zertifikate des Systems (Firmen-CA per Gruppenrichtlinie). Unter Docker/Pi die Firmen-CA als PEM-Datei einbinden und `LDAP_CA_FILE=/data/firmen-ca.pem` setzen, oder im internen Netz „Zertifikat prüfen“ abschalten.
+* Lokale Benutzer funktionieren weiter (z. B. als Rückfallebene, falls der Domänencontroller ausfällt). Bevor die Domänen-Anmeldung aktiviert werden kann, muss es einen lokalen Admin oder den Notfall-Zugang geben.
 
 ## Benachrichtigung
 
@@ -261,8 +302,8 @@ Voraussetzung: **Raspberry Pi OS 64-Bit** (Bookworm oder neuer, Pi 3/4/5) bzw. D
 curl -fsSL https://raw.githubusercontent.com/badfrog18/datacollector/main/linux/install.sh | sudo bash
 ```
 * installiert nach `/opt/datacollector`, Daten in `/var/lib/datacollector`, läuft als systemd-Dienst `datacollector` unter eigenem Benutzer
-* WebUI: `http://<pi-ip>:8090`
-* Einstellungen (Port, Zeitzone, WebUI-Passwort): `/etc/default/datacollector`, danach `sudo systemctl restart datacollector`
+* WebUI: `http://<pi-ip>:8090` (ersten Admin im Reiter *Benutzer* anlegen), Betrachter: `http://<pi-ip>:8090/ansicht`
+* Einstellungen (Port, Zeitzone, Notfall-Passwort): `/etc/default/datacollector`, danach `sudo systemctl restart datacollector`
 * **Update:** denselben Befehl erneut ausführen (Konfiguration bleibt erhalten)
 * Log: `journalctl -u datacollector -f`; Deinstallation: `sudo bash /opt/datacollector/uninstall.sh`
 
@@ -282,9 +323,10 @@ docker run -d --name datacollector --restart unless-stopped -p 8090:8080 -v /opt
 * **Fenster schließen = weiter im Infobereich** (Symbol rechts unten), das Sammeln läuft weiter. Beenden: Rechtsklick auf das Symbol → *Beenden*.
 * Tray-Menü: *Öffnen*, *Mit Windows starten* (Autostart, startet minimiert), *Als Windows-Dienst einrichten …*, *Datenordner öffnen*, *Beenden*.
 * Daten und Log: `%LOCALAPPDATA%\Datencollector` (`collector.db`, `datacollector.log`). Eine Konfiguration aus dem Docker-Container lässt sich über *Sicherung → Export/Import* übernehmen.
-* Der interne Server lauscht nur auf `127.0.0.1` und ist im Netzwerk nicht sichtbar.
-* Parameter: `--minimized` (im Tray starten), `--no-window` (nur Collector ohne Fenster), `--data <Ordner>`, `--port <Nr>` (interner Port, Standard 8091).
-* **Windows Server / Dauerbetrieb ohne Anmeldung:** Tray-Menü → *Als Windows-Dienst einrichten …* (fragt nach Administratorrechten) oder in einer Admin-Konsole `Datencollector.exe --service-install`. Der Dienst „Datencollector“ startet automatisch mit Windows, läuft ohne angemeldeten Benutzer und wird nach Abstürzen neu gestartet. Die bisherige Konfiguration wird übernommen; Daten danach in `%ProgramData%\Datencollector`. Zur Bedienung einfach `Datencollector.exe` öffnen – das Fenster verbindet sich mit dem Dienst. Mit `--service-install --host 0.0.0.0 --port 8090` ist die Oberfläche zusätzlich im Netzwerk per Browser erreichbar (dann WebUI-Passwort setzen: Umgebungsvariablen `WEBUI_USER`/`WEBUI_PASSWORD` systemweit). Entfernen: Tray-Menü oder `--service-remove`.
+* Der interne Server lauscht nur auf `127.0.0.1` und ist im Netzwerk nicht sichtbar. Das eigene Fenster ist automatisch als Admin angemeldet.
+* **Web-Zugang im Netzwerk** (z. B. für Betrachter im Browser): Reiter *Benutzer → Web-Zugang im Netzwerk* einschalten und Port wählen (Standard 8090), dann das Programm bzw. den Dienst neu starten. Erreichbar unter `http://<rechner>:<port>`, Betrachter unter `/ansicht`. Geht erst, wenn mindestens ein Admin-Benutzer existiert. Die Windows-Firewall-Regel dazu steht in der Oberfläche (`netsh advfirewall firewall add rule …`, als Administrator).
+* Parameter: `--minimized` (im Tray starten), `--no-window` (nur Collector ohne Fenster), `--data <Ordner>`, `--port <Nr>` (interner Port, Standard 8091), `--set-password <benutzer> <passwort>` (Notfall: Admin anlegen bzw. Passwort zurücksetzen).
+* **Windows Server / Dauerbetrieb ohne Anmeldung:** Tray-Menü → *Als Windows-Dienst einrichten …* (fragt nach Administratorrechten) oder in einer Admin-Konsole `Datencollector.exe --service-install`. Der Dienst „Datencollector“ startet automatisch mit Windows, läuft ohne angemeldeten Benutzer und wird nach Abstürzen neu gestartet. Die bisherige Konfiguration wird übernommen; Daten danach in `%ProgramData%\Datencollector`. Zur Bedienung einfach `Datencollector.exe` öffnen – das Fenster verbindet sich mit dem Dienst (beim Dienst mit Anmeldung, sobald Benutzer angelegt sind). Für den Browser-Zugang im Netzwerk die Einstellung *Web-Zugang im Netzwerk* (siehe oben) verwenden und den Dienst neu starten. Entfernen: Tray-Menü oder `--service-remove`.
 * **Domäne / Dienstkonto:** Standard ist LocalSystem. Für Zugriff auf Netzwerkressourcen bzw. MSSQL mit Windows-Anmeldung unter einem Domänenkonto installieren: `Datencollector.exe --service-install --service-user FIRMA\svc-collector --service-password ...` oder mit gMSA: `--service-user FIRMA\gmsa-collector$` (ohne Passwort). Das Recht „Als Dienst anmelden“ und Schreibrechte auf den Datenordner werden automatisch gesetzt.
 * **MSSQL mit Windows-Anmeldung:** In der Datenbank (Ziel oder Quelle) „Anmeldung: Windows (Konto des Programms/Dienstes)“ wählen – dann wird das Konto verwendet, unter dem der Collector läuft (z. B. das Dienstkonto bzw. bei LocalSystem das Computerkonto `FIRMA\SERVER$`). Alternativ „Windows-Benutzer“ mit `FIRMA\benutzer` und Passwort.
 * Windows SmartScreen warnt beim ersten Start, weil die EXE nicht signiert ist: *Weitere Informationen → Trotzdem ausführen*.

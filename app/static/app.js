@@ -4,8 +4,9 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 
 async function api(path, opts = {}) {
-  const r = await fetch(path, {headers: {"Content-Type": "application/json"}, ...opts,
+  const r = await fetch(path, {headers: {"Content-Type": "application/json", "X-DC": "1"}, ...opts,
     body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined});
+  if (r.status === 401 && !path.startsWith("/api/auth/")) { location.href = "/login?next=" + encodeURIComponent(location.pathname); throw new Error("Bitte anmelden"); }
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(data.detail ? (typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail)) : r.statusText);
   return data;
@@ -20,6 +21,7 @@ $$(".tab").forEach(b => b.onclick = () => {
   if (b.dataset.view === "targets") loadTargets();
   if (b.dataset.view === "notify") loadNotify();
   if (b.dataset.view === "history" && window.loadHistory) loadHistory();
+  if (b.dataset.view === "users" && window.loadUsers) loadUsers();
 });
 
 // ---------- Formularfelder aus Plugin-Schema ----------
@@ -292,7 +294,7 @@ function setupBulk(c, box) {
     const f = e.target.files[0];
     if (!f) return;
     try {
-      const r = await fetch(`/api/connections/${c.id}/variables.csv`, {method: "POST", body: await f.text(), headers: {"Content-Type": "text/csv"}});
+      const r = await fetch(`/api/connections/${c.id}/variables.csv`, {method: "POST", body: await f.text(), headers: {"Content-Type": "text/csv", "X-DC": "1"}});
       const d = await r.json();
       if (!r.ok) throw new Error(d.detail || r.statusText);
       await loadAll();
@@ -627,5 +629,28 @@ $("#importBtn").onclick = async () => {
   } catch (e) { $("#importResult").textContent = "Fehler: " + e.message; }
 };
 
-loadAll().then(refreshStatus);
-setInterval(refreshStatus, 2000);
+// ---------- Angemeldeter Benutzer ----------
+let ME = null;
+async function loadMe() {
+  ME = await api("/api/me");
+  if (ME.role === "betrachter") { location.href = "/ansicht"; return false; }
+  const admin = ME.role === "admin";
+  ["targets", "notify", "backup", "users"].forEach(v => $(`.tab[data-view=${v}]`).classList.toggle("hidden", !admin));
+  $("#who").textContent = ME.auth_active ? (ME.user.display || ME.user.username) + " · " + ME.role_label : "";
+  $("#pwBtn").classList.toggle("hidden", !ME.can_change_password);
+  $("#logoutBtn").classList.toggle("hidden", !ME.auth_active || ME.user.source === "fenster");
+  $("#noAuthBanner").classList.toggle("hidden", ME.auth_active);
+  return true;
+}
+$("#logoutBtn").onclick = async () => { await api("/api/logout", {method: "POST"}).catch(() => {}); location.href = "/login"; };
+$("#pwBtn").onclick = () => openDialog(`<h2 class="full">Passwort ändern</h2>
+    <label class="full">Bisheriges Passwort<input name="old" type="password" autocomplete="current-password" required></label>
+    <label>Neues Passwort<input name="new" type="password" autocomplete="new-password" minlength="8" required></label>
+    <label>Wiederholen<input name="new2" type="password" autocomplete="new-password" required></label>`,
+  async f => {
+    if (f.elements.new.value !== f.elements.new2.value) throw new Error("Die neuen Passwörter stimmen nicht überein.");
+    await api("/api/me/password", {method: "PUT", body: {old: f.elements.old.value, new: f.elements.new.value}});
+  });
+$("#noAuthGo").onclick = e => { e.preventDefault(); $(".tab[data-view=users]").click(); };
+
+loadMe().then(ok => { if (ok) { loadAll().then(refreshStatus); setInterval(refreshStatus, 2000); } });

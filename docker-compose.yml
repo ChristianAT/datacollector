@@ -12,7 +12,7 @@ services:
     #   - /dev/ttyUSB0:/dev/ttyUSB0
     environment:
       - TZ=Europe/Vienna
-      # optional: Passwortschutz für die WebUI
+      # optional: Notfall-Zugang als Admin (Benutzer werden in der WebUI verwaltet)
       # - WEBUI_USER=admin
       # - WEBUI_PASSWORD=geheim
       # optional: InfluxDB vorbelegen (sonst in der WebUI eintragen)

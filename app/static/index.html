@@ -16,9 +16,14 @@
     <button data-view="history" class="tab">Verlauf</button>
     <button data-view="notify" class="tab">Benachrichtigung</button>
     <button data-view="backup" class="tab">Sicherung</button>
+    <button data-view="users" class="tab">Benutzer</button>
   </nav>
   <div id="targetBadge" class="badge">Datenbanken: ?</div>
+  <div class="row usermenu"><span id="who" class="muted"></span>
+    <button id="pwBtn" class="hidden">Passwort ändern</button><button id="logoutBtn" class="hidden">Abmelden</button></div>
 </header>
+<div id="noAuthBanner" class="banner hidden">Keine Anmeldung eingerichtet – jeder im Netzwerk kann alles ändern.
+  <a href="#" id="noAuthGo">Jetzt einen Admin-Benutzer anlegen</a></div>
 
 <main>
   <!-- Verbindungen -->
@@ -72,6 +77,8 @@
             <button id="hCsv">CSV</button>
           </div>
         </div>
+        <div class="row hviews"><select id="hView"></select><button id="hViewSave">Als Ansicht speichern …</button>
+          <button id="hViewDel" class="danger" disabled>Ansicht löschen</button><a href="/ansicht" target="_blank" class="help">Betrachter-Seite öffnen ↗</a></div>
         <p class="help" id="hInfo">Links Variablen anhaken. Im Diagramm: Bereich mit der Maus aufziehen = hineinzoomen, Doppelklick = zurück.</p>
       </div>
       <div id="hCharts"></div>
@@ -110,6 +117,53 @@
       <label class="inline"><input type="checkbox" id="importReplace"> Bestehende Verbindungen ersetzen</label>
       <button id="importBtn">Importieren</button>
       <pre id="importResult" class="result"></pre>
+    </div>
+  </section>
+  <!-- Benutzer -->
+  <section id="view-users" class="view hidden">
+    <div class="detail">
+      <div class="card">
+        <div class="row space"><h2>Benutzer</h2><button id="newUser" class="primary">+ Benutzer</button></div>
+        <p class="help"><b>Admin</b>: alles. <b>Bearbeiter</b>: Verbindungen, Variablen, Verlauf und Ansichten (keine Datenbanken, Benachrichtigung, Sicherung, Benutzer). <b>Betrachter</b>: nur freigegebene Ansichten unter <a href="/ansicht">/ansicht</a>, Zeitraum frei wählbar.</p>
+        <table><thead><tr><th>Benutzer</th><th>Name</th><th>Rolle</th><th>Herkunft</th><th>Ansichten</th><th>Letzte Anmeldung</th><th>Aktiv</th><th></th></tr></thead><tbody id="userList"></tbody></table>
+        <p class="help" id="envAdminHint"></p>
+      </div>
+      <div class="card">
+        <h2>Anmeldung mit Domänenkonto (Active Directory / LDAP)</h2>
+        <form id="ldapForm" class="grid">
+          <label class="inline full"><input type="checkbox" name="enabled"> Domänen-Anmeldung aktiv</label>
+          <label>Domänencontroller<input name="server" placeholder="dc01.firma.local"><span class="help">Name oder IP, optional mit ldaps:// bzw. ldap://</span></label>
+          <label>Verschlüsselung<select name="security"><option value="ldaps">LDAPS (Port 636)</option><option value="starttls">STARTTLS (Port 389)</option><option value="keine">keine (nur Test!)</option></select></label>
+          <label class="inline"><input type="checkbox" name="verify_tls"> Zertifikat prüfen</label>
+          <label>Domäne (UPN-Suffix)<input name="domain" placeholder="firma.local"><span class="help">Anmeldung als benutzer@domäne – ohne Dienstkonto nötig</span></label>
+          <label>Basis-DN<input name="base_dn" placeholder="DC=firma,DC=local"></label>
+          <label>Dienstkonto (optional)<input name="bind_user" placeholder="svc-collector@firma.local"><span class="help">Nur nötig, wenn Benutzer nicht selbst suchen dürfen oder kein AD (OpenLDAP)</span></label>
+          <label>Passwort Dienstkonto<input name="bind_password" type="password" autocomplete="new-password"></label>
+          <label class="full">Benutzerfilter<input name="user_filter"><span class="help">{user} = eingegebener Benutzername. OpenLDAP z. B. (uid={user})</span></label>
+          <label>AD-Gruppe für Admin<input name="group_admin" placeholder="Collector-Admins"></label>
+          <label>AD-Gruppe für Bearbeiter<input name="group_editor" placeholder="Collector-Bearbeiter"></label>
+          <label>AD-Gruppe für Betrachter<input name="group_viewer" placeholder="Collector-Betrachter"></label>
+          <label>Ohne passende Gruppe<select name="default_role"><option value="">kein Zugang</option><option value="betrachter">Betrachter</option><option value="bearbeiter">Bearbeiter</option></select></label>
+          <p class="help full">Gruppenname (cn) oder kompletter DN. Verschachtelte Gruppen werden berücksichtigt. Die Rolle wird bei jeder Anmeldung aus den Gruppen übernommen; Ansichten können danach in der Benutzerliste zusätzlich freigegeben werden.</p>
+          <div class="full row"><button class="primary">Speichern</button>
+            <input id="ldapTestUser" placeholder="Test: Benutzer"><input id="ldapTestPw" type="password" placeholder="Passwort" autocomplete="new-password"><button type="button" id="ldapTestBtn">Anmeldung testen</button></div>
+        </form>
+        <pre class="result" id="ldapResult"></pre>
+      </div>
+      <div class="card hidden" id="webAccessCard">
+        <h2>Web-Zugang im Netzwerk (Windows)</h2>
+        <form id="webAccessForm" class="row">
+          <label class="inline"><input type="checkbox" name="enabled"> Im Netzwerk erreichbar</label>
+          <label class="inline">Port <input name="port" type="number" min="1" max="65535" style="width:90px"></label>
+          <button class="primary">Speichern</button>
+        </form>
+        <p class="help">Danach ist die Oberfläche unter <code>http://&lt;dieser-rechner&gt;:&lt;port&gt;</code> erreichbar (Betrachter: <code>/ansicht</code>). Wirksam nach Neustart des Programms bzw. Dienstes. Windows-Firewall freigeben (als Administrator): <code id="fwCmd"></code></p>
+        <pre class="result" id="webAccessResult"></pre>
+      </div>
+      <div class="card">
+        <div class="row space"><h2>Änderungsprotokoll</h2><button id="auditReload">Aktualisieren</button></div>
+        <div class="auditbox"><table><thead><tr><th>Zeit</th><th>Benutzer</th><th>Aktion</th><th>Details</th></tr></thead><tbody id="auditList"></tbody></table></div>
+      </div>
     </div>
   </section>
 </main>
@@ -158,7 +212,9 @@
 </dialog>
 
 <script src="/static/uPlot.iife.min.js"></script>
+<script src="/static/chart.js"></script>
 <script src="/static/app.js"></script>
 <script src="/static/history.js"></script>
+<script src="/static/users.js"></script>
 </body>
 </html>

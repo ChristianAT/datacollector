@@ -13,3 +13,4 @@ apprise==2.4.*
 requests==2.*
 pysnmp==7.1.*
 pyserial==3.5
+ldap3==2.9.*

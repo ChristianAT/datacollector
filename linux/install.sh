@@ -62,7 +62,7 @@ else
 PORT=$PORT
 TZ=$(cat /etc/timezone 2>/dev/null || echo Europe/Vienna)
 LOG_LEVEL=INFO
-# Passwortschutz für die WebUI (leer = aus)
+# Notfall-Zugang als Admin (leer = aus). Benutzer werden in der WebUI unter „Benutzer“ verwaltet.
 WEBUI_USER=admin
 WEBUI_PASSWORD=
 CONF

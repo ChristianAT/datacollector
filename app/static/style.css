@@ -49,3 +49,11 @@ textarea{font:12px ui-monospace,monospace;padding:6px 8px;border:1px solid var(-
 .h-tt .r{display:flex;align-items:center;gap:6px}
 .h-tt .r b{margin-left:auto;padding-left:12px;font-variant-numeric:tabular-nums}
 .h-tt .sw{width:10px;height:3px;border-radius:2px;display:inline-block}
+.usermenu{gap:8px;font-size:13px}
+.banner{background:#b7791f22;color:var(--warn);border-bottom:1px solid var(--warn);padding:8px 20px;font-size:13px}
+.banner a{color:inherit;font-weight:600;margin-left:8px}
+.loginpage{display:flex;align-items:center;justify-content:center;min-height:100vh}
+.loginbox{width:min(360px,92vw);padding:24px}.loginbox h1{margin-bottom:16px}
+.auditbox{max-height:360px;overflow:auto;font-size:12px}
+a.tab{text-decoration:none}
+#targetBadge{white-space:nowrap}.usermenu{flex-wrap:nowrap;white-space:nowrap}

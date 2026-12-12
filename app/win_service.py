@@ -65,6 +65,8 @@ def _service_class():
             self.ReportServiceStatus(win32service.SERVICE_STOP_PENDING)
             if self.server:
                 self.server.should_exit = True
+            if getattr(self, "net", None):
+                self.net.should_exit = True
             win32event.SetEvent(self.stop_event)
 
         def SvcDoRun(self):
@@ -74,6 +76,8 @@ def _service_class():
             ddir = service_data_dir()
             win_main.setup_env_and_logging(ddir)
             self.server, thread = win_main.run_server(port, host)
+            if win_main.wait_ready(f"http://127.0.0.1:{port}", 60):
+                self.net = win_main.start_network_server(port, host)
             win32event.WaitForSingleObject(self.stop_event, win32event.INFINITE)
             thread.join(15)
             servicemanager.LogInfoMsg(f"{SERVICE_NAME} gestoppt")

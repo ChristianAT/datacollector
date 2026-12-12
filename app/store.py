@@ -40,6 +40,38 @@ CREATE TABLE IF NOT EXISTS variables (
     params TEXT NOT NULL DEFAULT '{}',
     UNIQUE(connection_id, name)
 );
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    display TEXT NOT NULL DEFAULT '',
+    pw_hash TEXT NOT NULL DEFAULT '',
+    role TEXT NOT NULL DEFAULT 'betrachter',
+    source TEXT NOT NULL DEFAULT 'lokal',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    views TEXT NOT NULL DEFAULT '[]',
+    last_login REAL
+);
+CREATE TABLE IF NOT EXISTS views (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    target INTEGER,
+    items TEXT NOT NULL DEFAULT '[]',
+    range_s INTEGER NOT NULL DEFAULT 86400,
+    split INTEGER NOT NULL DEFAULT 1,
+    shared INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS sessions (
+    token TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS audit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts REAL NOT NULL,
+    username TEXT NOT NULL,
+    action TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT ''
+);
 """
 
 

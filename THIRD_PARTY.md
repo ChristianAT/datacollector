@@ -18,6 +18,7 @@ installieren sie unverändert aus PyPI.
 | pymssql | Microsoft SQL Server | LGPL-2.1+ |
 | PyMySQL | MariaDB/MySQL | MIT |
 | psycopg, psycopg-binary | PostgreSQL | LGPL-3.0 |
+| ldap3 | Anmeldung mit Domänenkonto (Active Directory/LDAP) | LGPL-3.0 |
 | apprise | Benachrichtigungen | BSD-2-Clause |
 | uPlot (in `app/static/`) | Verlaufsdiagramme | MIT (siehe `uPlot.LICENSE`) |
 | pywebview, pystray, Pillow, pywin32 | nur Windows-Programm | BSD-3-Clause, LGPL-3.0, MIT-CMU, PSF |
@@ -25,7 +26,7 @@ installieren sie unverändert aus PyPI.
 
 ## Hinweis zu LGPL-Bibliotheken
 
-asyncua, pymssql, psycopg und pystray stehen unter der LGPL. Sie werden unverändert verwendet und nur
+asyncua, pymssql, psycopg, ldap3 und pystray stehen unter der LGPL. Sie werden unverändert verwendet und nur
 importiert, ihre Lizenz gilt für sie selbst weiter. Im Docker-Image und bei der Pi-Installation liegen sie als
 normale Python-Pakete vor und können ausgetauscht werden. Die Windows-EXE bündelt sie mit PyInstaller; da der
 komplette Quelltext und das Build-Skript (`windows/build.ps1`) in diesem Repository liegen, kann jeder die EXE
