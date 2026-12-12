@@ -7,7 +7,7 @@ python windows\make_icon.py
 python -m PyInstaller --noconfirm --clean --onefile --windowed --name Datencollector `
   --icon windows\datacollector.ico `
   --add-data "app\static;app\static" `
-  --collect-submodules app --collect-submodules uvicorn --collect-submodules s7commplus `
+  --collect-submodules app --collect-submodules uvicorn --collect-all s7commplus --collect-data snap7 --collect-data s7 `
   --collect-submodules pymodbus --collect-submodules paho --collect-submodules influxdb_client `
   --collect-submodules psycopg --hidden-import psycopg_binary --hidden-import psycopg_binary._psycopg --hidden-import psycopg_binary.pq --collect-binaries psycopg_binary --hidden-import pymssql._pymssql `
   --hidden-import pystray._win32 `
