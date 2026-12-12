@@ -77,6 +77,18 @@ class InfluxWriter:
             self.status.update(ok=True, last_error=None, last_write=time.time())
             self.status["written"] += len(batch)
         except Exception as e:
+            status = getattr(e, "status", None)
+            if status in (400, 422):
+                # Daten werden von InfluxDB grundsätzlich abgelehnt (z. B. Feldtyp-Konflikt):
+                # verwerfen statt endlos zu wiederholen, sonst blockiert alles dahinter
+                with self.lock:
+                    for _ in range(min(len(batch), len(self.buffer))):
+                        self.buffer.popleft()
+                self.status["dropped"] += len(batch)
+                msg = f"{len(batch)} Punkte verworfen ({status}): {_api_msg(e)}"[:400]
+                log.error("InfluxDB lehnt Daten ab: %s", msg)
+                self.status.update(ok=False, last_error=msg)
+                return
             msg = str(e).splitlines()[0][:300]
             if self.status.get("last_error") != msg:
                 log.warning("InfluxDB-Schreibfehler: %s", msg)

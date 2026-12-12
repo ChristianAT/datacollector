@@ -197,23 +197,25 @@ function editVar(c, v) {
 }
 
 async function doBrowse(c, box, btn) {
-  btn.disabled = true; flash(box, "Lese Symboltabelle aus der Steuerung …");
+  btn.disabled = true; flash(box, "Suche Variablen im Gerät …");
   const r = await api(`/api/connections/${c.id}/browse`, {method: "POST"}).catch(err => ({ok: false, error: err.message}));
   btn.disabled = false;
   if (!r.ok) return flash(box, "Suchen fehlgeschlagen: " + r.error);
   flash(box, `${r.items.length} Variablen gefunden.`);
   const card = $(".browse", box); card.classList.remove("hidden");
-  const have = new Set(c.variables.map(v => v.params.address));
+  const key = it => JSON.stringify(it.params);
+  const pkeys = Object.keys(r.items[0]?.params || {});
+  const have = new Set(c.variables.map(v => key({params: Object.fromEntries(pkeys.map(k => [k, v.params[k] ?? (k === "datatype" ? "auto" : "")]))})));
   const render = () => {
     const q = $(".browseFilter", card).value.toLowerCase();
-    $(".browseList", card).innerHTML = r.items.filter(i => !q || i.address.toLowerCase().includes(q)).slice(0, 2000).map((i, n) =>
-      `<label><input type="checkbox" value="${esc(i.address)}"${have.has(i.address) ? " disabled" : ""}> ${esc(i.address)} <span class="muted">${esc(i.datatype)}</span></label>`).join("");
+    $(".browseList", card).innerHTML = r.items.map((i, n) => [i, n]).filter(([i]) => !q || i.label.toLowerCase().includes(q)).slice(0, 3000).map(([i, n]) =>
+      `<label><input type="checkbox" value="${n}"${have.has(key(i)) ? " disabled" : ""}> ${esc(i.label)} <span class="muted">${esc(i.info)}</span></label>`).join("");
   };
   $(".browseFilter", card).oninput = render; render();
   $(".browseAdd", card).onclick = async () => {
-    const sel = $$(".browseList input:checked", card).map(i => i.value);
+    const sel = $$(".browseList input:checked", card).map(i => r.items[+i.value]);
     if (!sel.length) return;
-    const items = sel.map(a => ({name: a.replace(/[^\w.\[\]-]/g, "_"), enabled: true, measurement: "", tags: {}, scale: 1, offset: 0, params: {address: a, datatype: "auto"}}));
+    const items = sel.map(i => ({name: i.name.replace(/[^\w.\[\]-]/g, "_"), enabled: true, measurement: "", tags: {}, scale: 1, offset: 0, params: i.params}));
     const res = await api(`/api/connections/${c.id}/variables/bulk`, {method: "POST", body: items});
     card.classList.add("hidden");
     await loadAll(); flash($("#connDetail"), `${res.created} Variablen übernommen.` + (res.skipped.length ? ` Übersprungen: ${res.skipped.join(", ")}` : ""));

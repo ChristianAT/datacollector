@@ -1,6 +1,7 @@
 # Datencollector
 
-Docker-Container für Unraid: liest Werte aus Geräten (zuerst Siemens S7) und schreibt sie nach InfluxDB.
+Docker-Container für Unraid: liest Werte aus Geräten und schreibt sie nach InfluxDB.
+Verbindungstypen: **Siemens S7 (S7CommPlus)**, **Siemens S7 (PUT/GET)**, **Modbus TCP**, **MQTT**, **Simulator**.
 Alles wird über die Weboberfläche eingerichtet: Verbindung anlegen, Variablen wählen, starten.
 
 ## Inhalt
@@ -58,6 +59,22 @@ Ohne GitHub geht es weiterhin lokal: Ordner nach `/mnt/user/appdata/datacollecto
 * Tag `connection=<Verbindungsname>` + eigene Tags (z. B. `standort=keller`)
 * Feld = Variablenname, Wert × Faktor + Offset
 
+## Modbus TCP
+
+* Verbindung: IP, Port (502), Unit-ID, Byte-/Wortreihenfolge für 32/64-Bit-Werte (meist ABCD, z. B. SMA/Fronius; manche Geräte CDAB).
+* **Adressierung:** „0-basiert“ = Adresse wie im Protokoll. Steht im Handbuch z. B. 40001 bzw. „Register 1“, „1-basiert“ wählen und nur die Registernummer (1) eintragen. Die führende 3/4 der 30001/40001-Schreibweise wird über den *Registertyp* gewählt.
+* Variable: Registertyp (Holding FC3, Input FC4, Coil FC1, diskreter Eingang FC2), Adresse, Datentyp (INT16 … FLOAT64, BOOL, STRING). BOOL aus Register: Bit 0–15 angeben. Reihenfolge und Unit-ID lassen sich pro Variable überschreiben.
+* Benachbarte Register werden automatisch in einer Anfrage gelesen (max. 120). Lehnt das Gerät einen Block ab, wird einzeln gelesen.
+
+## MQTT
+
+* Der Collector **abonniert** Topics und merkt sich die letzte Nachricht. Pro Abfrageintervall wird dieser Wert geschrieben. Mit „Schreiben: nur neue Nachrichten“ wird nur geschrieben, wenn seit dem letzten Zyklus etwas Neues kam.
+* Variable: Topic (Wildcards `+`/`#` erlaubt, dann zählt die neueste passende Nachricht), optional JSON-Pfad (`ENERGY.Power`, `sensors[0].value`), Datentyp auto/zahl/bool/text. `ON/OFF`, `true/false`, `ein/aus` werden zu bool.
+* **Variablen suchen** lauscht 5 s auf dem Topic-Filter der Verbindung (Standard `#`) und listet alle Topics bzw. JSON-Felder mit aktuellem Wert zum Anhaken.
+* „Max. Alter“ verhindert, dass alte (z. B. retained) Werte endlos weitergeschrieben werden, wenn ein Gerät offline ist.
+
+Hinweis: Alle Zahlen werden als Float nach InfluxDB geschrieben, damit es keine Feldtyp-Konflikte gibt (InfluxDB lehnt z. B. `21` nach `21.4` im selben Feld ab).
+
 ## TIA-Portal-Einstellungen für die S7-1214C G2
 
 * **S7CommPlus (empfohlen):** PUT/GET wird nicht gebraucht. Bei der G2 ist „Nur sichere PG/PC- und HMI-Kommunikation“ fest aktiv, deshalb TLS auf `auto` oder `an` lassen.
@@ -92,4 +109,6 @@ Image neu bauen, fertig – Formulare in der WebUI entstehen automatisch aus `co
 
 * [s7commplus](https://pypi.org/project/s7commplus/) 0.9.0 (S7CommPlus V1/V2-TLS/V3, symbolischer Zugriff). Getestet vom Autor an S7-1200 (FW 4.x) und S7-1500; die **S7-1200 G2 ist dort nicht ausdrücklich validiert**.
 * [python-snap7](https://pypi.org/project/python-snap7/) 3.8 (S7comm PUT/GET)
+* [pymodbus](https://pypi.org/project/pymodbus/) 3.16 (Modbus TCP)
+* [paho-mqtt](https://pypi.org/project/paho-mqtt/) 2.1 (MQTT)
 * [influxdb-client](https://pypi.org/project/influxdb-client/) (InfluxDB 2.x; 1.8 über Kompatibilitäts-API)

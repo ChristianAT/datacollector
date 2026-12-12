@@ -106,7 +106,9 @@ class S7PlusPlugin(ConnectionPlugin):
     def browse(self):
         out = []
         for item in self.client.browse():
-            out.append({"address": item.get("name"), "datatype": str(item.get("data_type", ""))})
+            name = item.get("name")
+            out.append({"name": name, "label": name, "info": str(item.get("data_type", "")),
+                        "params": {"address": name, "datatype": "auto"}})
         return out
 
     def info(self):

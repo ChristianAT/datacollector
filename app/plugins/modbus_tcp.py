@@ -1,0 +1,157 @@
+"""Modbus TCP (Bibliothek: pymodbus).
+
+Liest Holding-/Input-Register, Coils und diskrete Eingänge. Benachbarte Register
+werden zu Blöcken zusammengefasst (max. 120 Register pro Anfrage).
+"""
+from __future__ import annotations
+
+import struct
+
+from .base import ConnectionPlugin, Field
+
+TYPES = {
+    # name: (Register, struct-Format)
+    "INT16": (1, "h"), "UINT16": (1, "H"),
+    "INT32": (2, "i"), "UINT32": (2, "I"), "FLOAT32": (2, "f"),
+    "INT64": (4, "q"), "UINT64": (4, "Q"), "FLOAT64": (4, "d"),
+    "BOOL": (1, None), "STRING": (None, None),
+}
+REG_TYPES = {"Holding Register (FC3)": "holding", "Input Register (FC4)": "input",
+             "Coil (FC1)": "coil", "Diskreter Eingang (FC2)": "discrete"}
+ORDERS = ["ABCD (Big Endian)", "CDAB (Word Swap)", "BADC (Byte Swap)", "DCBA (Little Endian)"]
+MAX_REGS = 120
+MAX_BITS = 1000
+
+
+def _decode(regs: list[int], dtype: str, order: str, bit=None, length=None):
+    if dtype == "BOOL":
+        return bool((regs[0] >> int(bit or 0)) & 1)
+    code = order[:4]
+    words = list(regs)
+    if code in ("CDAB", "DCBA"):
+        words = words[::-1]
+    raw = b"".join(w.to_bytes(2, "big") for w in words)
+    if code in ("BADC", "DCBA"):
+        raw = b"".join(raw[i:i + 2][::-1] for i in range(0, len(raw), 2))
+    if dtype == "STRING":
+        return raw.split(b"\0", 1)[0].decode("utf-8", "replace").strip()
+    return struct.unpack(">" + TYPES[dtype][1], raw)[0]
+
+
+class ModbusTcpPlugin(ConnectionPlugin):
+    type_id = "modbus_tcp"
+    label = "Modbus TCP"
+    description = "Wechselrichter, Zähler, Wärmepumpen usw. über Modbus TCP (Port 502)."
+    connection_fields = [
+        Field("host", "IP-Adresse", required=True),
+        Field("port", "Port", "number", 502),
+        Field("unit_id", "Unit-ID / Slave-ID", "number", 1),
+        Field("byte_order", "Byte-/Wortreihenfolge", "select", ORDERS[0], options=ORDERS,
+              help="Für 32/64-Bit-Werte. Meist ABCD, manche Geräte CDAB."),
+        Field("address_base", "Adressierung", "select", "0-basiert",
+              options=["0-basiert", "1-basiert"],
+              help="1-basiert: Adresse 1 im Handbuch = Register 0 im Protokoll"),
+        Field("timeout", "Timeout (s)", "number", 3),
+    ]
+    variable_fields = [
+        Field("register_type", "Registertyp", "select", "Holding Register (FC3)", options=list(REG_TYPES)),
+        Field("address", "Adresse", "number", required=True, help="Registernummer laut Handbuch"),
+        Field("datatype", "Datentyp", "select", "UINT16", options=list(TYPES)),
+        Field("bit", "Bit (nur BOOL aus Register)", "number", help="0–15, leer = Bit 0"),
+        Field("length", "Länge (Register, nur STRING)", "number", 8),
+        Field("byte_order", "Reihenfolge abweichend", "select", "wie Verbindung", options=["wie Verbindung"] + ORDERS),
+        Field("unit_id", "Unit-ID abweichend", "number", help="Leer = wie Verbindung"),
+    ]
+
+    def __init__(self, params):
+        super().__init__(params)
+        self.client = None
+
+    def connect(self):
+        from pymodbus.client import ModbusTcpClient
+        p = self.params
+        c = ModbusTcpClient(p["host"], port=int(p.get("port") or 502), timeout=float(p.get("timeout") or 3),
+                            retries=1, reconnect_delay=0)
+        if not c.connect():
+            raise ConnectionError(f"Modbus-Gerät {p['host']}:{p.get('port') or 502} nicht erreichbar")
+        self.client = c
+
+    def disconnect(self):
+        if self.client is not None:
+            try:
+                self.client.close()
+            except Exception:
+                pass
+            self.client = None
+
+    def _norm(self, v):
+        rtype = REG_TYPES.get(v.get("register_type") or "Holding Register (FC3)", v.get("register_type") or "holding")
+        dtype = (v.get("datatype") or "UINT16").upper()
+        if dtype not in TYPES:
+            raise ValueError(f"Unbekannter Datentyp {dtype}")
+        if v.get("address") in (None, ""):
+            raise ValueError("Adresse fehlt")
+        addr = int(v["address"]) - (1 if self.params.get("address_base") == "1-basiert" else 0)
+        if addr < 0:
+            raise ValueError("Adresse < 0")
+        unit = int(v.get("unit_id") or self.params.get("unit_id") or 1)
+        if rtype in ("coil", "discrete"):
+            count = 1
+        elif dtype == "STRING":
+            count = int(v.get("length") or 8)
+        else:
+            count = TYPES[dtype][0]
+        return rtype, unit, addr, count, dtype
+
+    def _request(self, rtype, unit, start, count):
+        c = self.client
+        fn = {"holding": c.read_holding_registers, "input": c.read_input_registers,
+              "coil": c.read_coils, "discrete": c.read_discrete_inputs}[rtype]
+        rr = fn(start, count=count, device_id=unit)
+        if rr.isError():
+            raise IOError(f"Modbus-Fehler bei {rtype} {start}+{count}: {rr}")
+        return rr.bits[:count] if rtype in ("coil", "discrete") else rr.registers
+
+    def read(self, variables):
+        if self.client is None or not self.client.connected:
+            raise ConnectionError("Modbus-Verbindung getrennt")
+        results, groups = {}, {}
+        for v in variables:
+            try:
+                rtype, unit, addr, count, dtype = self._norm(v)
+                groups.setdefault((rtype, unit), []).append((v, addr, count, dtype))
+            except Exception as e:
+                results[v["id"]] = e
+        order = self.params.get("byte_order") or ORDERS[0]
+        for (rtype, unit), items in groups.items():
+            items.sort(key=lambda x: x[1])
+            limit = MAX_BITS if rtype in ("coil", "discrete") else MAX_REGS
+            chunks, cur = [], []
+            for it in items:
+                if cur and (it[1] + it[2] - cur[0][1] > limit):
+                    chunks.append(cur)
+                    cur = []
+                cur.append(it)
+            if cur:
+                chunks.append(cur)
+            for chunk in chunks:
+                start = chunk[0][1]
+                end = max(a + n for _, a, n, _ in chunk)
+                try:
+                    data = self._request(rtype, unit, start, end - start)
+                except Exception as e:
+                    if not self.client.connected:
+                        raise
+                    # Block abgelehnt (z. B. Lücke mit ungültigen Registern) -> einzeln versuchen
+                    data = None
+                for v, a, n, dtype in chunk:
+                    try:
+                        part = data[a - start:a - start + n] if data is not None else self._request(rtype, unit, a, n)
+                        if rtype in ("coil", "discrete"):
+                            results[v["id"]] = bool(part[0])
+                        else:
+                            vo = v.get("byte_order")
+                            results[v["id"]] = _decode(part, dtype, vo if vo in ORDERS else order, v.get("bit"), v.get("length"))
+                    except Exception as e:
+                        results[v["id"]] = e
+        return results

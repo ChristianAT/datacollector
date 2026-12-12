@@ -19,7 +19,8 @@ def _to_field_value(val):
     if isinstance(val, bool):
         return val
     if isinstance(val, (int, float)):
-        return val
+        # immer float: verhindert InfluxDB-Typkonflikte (z. B. MQTT liefert mal "21", mal "21.4")
+        return float(val)
     if isinstance(val, datetime):
         return val.isoformat()
     return str(val)
@@ -126,7 +127,9 @@ class Worker:
         conn_meas = self.conn.get("measurement") or self.conn["name"]
         conn_tags = {"connection": self.conn["name"], **(self.conn.get("tags") or {})}
         for v in variables:
-            val = results.get(v["id"], KeyError("kein Wert"))
+            if v["id"] not in results:
+                continue  # Plugin hat (noch) keinen neuen Wert, z. B. MQTT
+            val = results[v["id"]]
             if isinstance(val, Exception):
                 errors += 1
                 self.values[v["id"]] = {"value": None, "error": str(val), "ts": now}
@@ -145,7 +148,7 @@ class Worker:
             writer.add(points)
         self.state["cycles"] += 1
         self.state["last_read"] = now
-        if errors and errors == len(variables):
+        if errors and errors == len(results):
             # alles fehlerhaft -> vermutlich Verbindung kaputt
             raise RuntimeError(f"Alle {errors} Variablen fehlerhaft: {next(iter(self.values.values()))['error']}")
         self.state.update(state="verbunden", error=f"{errors} Variable(n) mit Fehler" if errors else None)
@@ -211,9 +214,15 @@ def test_connection(conn: dict, variables: list[dict]) -> dict:
         info = plugin.info()
         flat = [{**v["params"], "id": v["id"], "name": v["name"]} for v in variables if v["enabled"]]
         res = plugin.read(flat) if flat else {}
+        warmup = getattr(plugin, "warmup_s", 0)
+        if flat and warmup:
+            time.sleep(warmup)  # z. B. MQTT: auf erste (retained) Nachrichten warten
+            res = plugin.read(flat)
         values = {str(k): ({"error": str(v)} if isinstance(v, Exception) else {"value": _apply_scale(v, next(x for x in variables if x["id"] == k)) if not isinstance(v, (dict, list)) else v})
                   for k, v in res.items()}
-        return {"ok": True, "ms": round((time.monotonic() - t0) * 1000), "info": info, "values": values}
+        missing = {str(v["id"]): {"error": "noch kein Wert empfangen"} for v in variables
+                   if v["enabled"] and str(v["id"]) not in values}
+        return {"ok": True, "ms": round((time.monotonic() - t0) * 1000), "info": info, "values": {**values, **missing}}
     finally:
         plugin.disconnect()
 
