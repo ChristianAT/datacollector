@@ -31,6 +31,23 @@ jobs:
           Get-Content "$env:RUNNER_TEMP\dc\datacollector.log" -ErrorAction SilentlyContinue | Select-Object -Last 30
           if ($p.ExitCode -ne 0) { throw "Selbsttest fehlgeschlagen (Exit $($p.ExitCode))" }
           Write-Host "Selbsttest OK"
+      - name: Test Windows-Dienst (installieren, Health pruefen, entfernen)
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path dist\Datencollector.exe).Path
+          $p = Start-Process -FilePath $exe -ArgumentList "--service-install","--quiet" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Dienst-Installation fehlgeschlagen (Exit $($p.ExitCode))" }
+          Get-Service Datencollector | Format-List Name,Status,StartType
+          $ok = $false
+          for ($i = 0; $i -lt 60; $i++) {
+            try { $r = Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8091/health -TimeoutSec 2; if ($r.StatusCode -eq 200) { $ok = $true; break } } catch {}
+            Start-Sleep -Seconds 1
+          }
+          Get-Content "$env:ProgramData\Datencollector\datacollector.log" -ErrorAction SilentlyContinue | Select-Object -Last 15
+          $p = Start-Process -FilePath $exe -ArgumentList "--service-remove","--quiet" -Wait -PassThru
+          if (-not $ok) { throw "Dienst antwortet nicht auf /health" }
+          if (Get-Service Datencollector -ErrorAction SilentlyContinue) { throw "Dienst wurde nicht entfernt" }
+          Write-Host "Dienst-Test OK"
       - uses: actions/upload-artifact@v4
         with:
           name: Datencollector-Windows

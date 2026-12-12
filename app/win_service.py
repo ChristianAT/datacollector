@@ -1,0 +1,148 @@
+"""Windows-Dienst für den Datencollector (für Windows Server / Dauerbetrieb ohne Anmeldung).
+
+Datencollector.exe --service-install [--port 8091] [--host 127.0.0.1]   (als Administrator)
+Datencollector.exe --service-remove
+Datencollector.exe --service-status
+
+Der Dienst läuft als LocalSystem, startet automatisch mit Windows und wird bei
+Absturz neu gestartet. Daten: %ProgramData%\\Datencollector. Das normale Programmfenster
+erkennt den laufenden Dienst und verbindet sich nur noch zur Bedienung.
+"""
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import threading
+
+SERVICE_NAME = "Datencollector"
+DISPLAY_NAME = "Datencollector"
+DESCRIPTION = "Liest Gerätedaten (S7, Modbus, MQTT, OPC UA, SQL) und schreibt sie in Datenbanken."
+DEFAULT_PORT = 8091
+
+
+def service_data_dir() -> str:
+    d = os.path.join(os.environ.get("ProgramData", r"C:\ProgramData"), "Datencollector")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def is_admin() -> bool:
+    try:
+        import ctypes
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+def run_elevated(args: list[str]) -> bool:
+    """Startet diese EXE mit Administratorrechten (UAC-Abfrage) und wartet nicht."""
+    import ctypes
+    params = " ".join(f'"{a}"' for a in args)
+    exe = sys.executable
+    if not getattr(sys, "frozen", False):
+        params = f'-m app.win_main {params}'
+    return ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, params, None, 1) > 32
+
+
+def _service_class():
+    import servicemanager
+    import win32event
+    import win32service
+    import win32serviceutil
+
+    class DatacollectorService(win32serviceutil.ServiceFramework):
+        _svc_name_ = SERVICE_NAME
+        _svc_display_name_ = DISPLAY_NAME
+        _svc_description_ = DESCRIPTION
+
+        def __init__(self, args):
+            super().__init__(args)
+            self.stop_event = win32event.CreateEvent(None, 0, 0, None)
+            self.server = None
+
+        def SvcStop(self):
+            self.ReportServiceStatus(win32service.SERVICE_STOP_PENDING)
+            if self.server:
+                self.server.should_exit = True
+            win32event.SetEvent(self.stop_event)
+
+        def SvcDoRun(self):
+            servicemanager.LogInfoMsg(f"{SERVICE_NAME} startet")
+            from app import win_main
+            port, host = _args_from_cmdline()
+            ddir = service_data_dir()
+            win_main.setup_env_and_logging(ddir)
+            self.server, thread = win_main.run_server(port, host)
+            win32event.WaitForSingleObject(self.stop_event, win32event.INFINITE)
+            thread.join(15)
+            servicemanager.LogInfoMsg(f"{SERVICE_NAME} gestoppt")
+
+    return DatacollectorService
+
+
+def _args_from_cmdline():
+    port, host = DEFAULT_PORT, "127.0.0.1"
+    a = sys.argv
+    if "--port" in a:
+        port = int(a[a.index("--port") + 1])
+    if "--host" in a:
+        host = a[a.index("--host") + 1]
+    return port, host
+
+
+def run_as_service():
+    """Wird vom Dienststeuerungs-Manager aufgerufen (Argument --service-run)."""
+    import servicemanager
+    servicemanager.Initialize()
+    servicemanager.PrepareToHostSingle(_service_class())
+    servicemanager.StartServiceCtrlDispatcher()
+
+
+def install(port: int = DEFAULT_PORT, host: str = "127.0.0.1") -> str:
+    import win32service
+    import win32serviceutil
+    cls = _service_class()
+    exe = sys.executable
+    if not getattr(sys, "frozen", False):
+        raise RuntimeError("Dienst-Installation nur mit der fertigen Datencollector.exe")
+    try:
+        win32serviceutil.StopService(SERVICE_NAME)
+    except Exception:
+        pass
+    try:
+        win32serviceutil.RemoveService(SERVICE_NAME)
+    except Exception:
+        pass
+    win32serviceutil.InstallService(
+        f"{cls.__module__}.{cls.__name__}", SERVICE_NAME, DISPLAY_NAME,
+        startType=win32service.SERVICE_AUTO_START, exeName=exe,
+        exeArgs=f"--service-run --port {port} --host {host}", description=DESCRIPTION)
+    # bei Absturz nach 5 s / 5 s / 30 s neu starten
+    subprocess.run(["sc.exe", "failure", SERVICE_NAME, "reset=", "86400",
+                    "actions=", "restart/5000/restart/5000/restart/30000"], capture_output=True)
+    win32serviceutil.StartService(SERVICE_NAME)
+    return f"Dienst '{SERVICE_NAME}' installiert und gestartet (Port {port}, {host})."
+
+
+def remove() -> str:
+    import win32serviceutil
+    try:
+        win32serviceutil.StopService(SERVICE_NAME)
+    except Exception:
+        pass
+    win32serviceutil.RemoveService(SERVICE_NAME)
+    return f"Dienst '{SERVICE_NAME}' entfernt. Daten in {service_data_dir()} bleiben erhalten."
+
+
+def status() -> str | None:
+    """'running', 'stopped', ... oder None wenn nicht installiert."""
+    try:
+        import win32service
+        import win32serviceutil
+        st = win32serviceutil.QueryServiceStatus(SERVICE_NAME)[1]
+        return {win32service.SERVICE_RUNNING: "running", win32service.SERVICE_STOPPED: "stopped",
+                win32service.SERVICE_START_PENDING: "starting",
+                win32service.SERVICE_STOP_PENDING: "stopping"}.get(st, str(st))
+    except Exception:
+        return None

@@ -30,6 +30,24 @@ def data_dir() -> str:
     return d
 
 
+def setup_env_and_logging(ddir: str):
+    os.makedirs(ddir, exist_ok=True)
+    os.environ["COLLECTOR_DB"] = os.path.join(ddir, "collector.db")
+    handlers = [logging.FileHandler(os.path.join(ddir, "datacollector.log"), encoding="utf-8")]
+    if sys.stderr:
+        handlers.append(logging.StreamHandler(sys.stderr))
+    logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s", handlers=handlers, force=True)
+
+
+def info_box(text: str, title: str = APP_NAME):
+    try:
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(0, text, title, 0x40)
+    except Exception:
+        print(text)
+
+
 def port_free(port: int) -> bool:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         return s.connect_ex(("127.0.0.1", port)) != 0
@@ -107,12 +125,15 @@ def make_icon():
 
 
 def gui(url: str, server, ddir: str, minimized: bool):
+    """server=None: Fenster verbindet sich nur mit dem laufenden Windows-Dienst."""
     import pystray
     import webview
+    from app import win_service
 
     webview.settings["ALLOW_DOWNLOADS"] = True
     state = {"quit": False}
-    window = webview.create_window(APP_NAME, url, width=1280, height=860, min_size=(900, 600),
+    title = APP_NAME + (" (Windows-Dienst)" if server is None else "")
+    window = webview.create_window(title, url, width=1280, height=860, min_size=(900, 600),
                                    hidden=minimized, text_select=True)
 
     def show(icon=None, item=None):
@@ -131,8 +152,28 @@ def gui(url: str, server, ddir: str, minimized: bool):
     def quit_app(icon, item):
         state["quit"] = True
         icon.stop()
-        server.should_exit = True
+        if server is not None:
+            server.should_exit = True
         window.destroy()
+
+    def install_service(icon, item):
+        if not message_yesno("Den Collector als Windows-Dienst einrichten?\n\n"
+                             "Er läuft dann ohne Anmeldung dauerhaft im Hintergrund und startet mit Windows. "
+                             "Die bisherige Konfiguration wird übernommen. Dieses Fenster wird dafür beendet "
+                             "und kann danach wieder geöffnet werden (Administratorrechte nötig)."):
+            return
+        if server is not None:
+            server.should_exit = True
+            time.sleep(2)
+        if win_service.run_elevated(["--service-install", "--migrate-from", ddir]):
+            quit_app(icon, item)
+        else:
+            message_box("Dienst-Installation abgebrochen.")
+
+    def remove_service(icon, item):
+        if message_yesno("Windows-Dienst entfernen? Der Collector läuft danach nur noch, solange das Programm geöffnet ist."):
+            if win_service.run_elevated(["--service-remove"]):
+                quit_app(icon, item)
 
     def on_closing():
         if state["quit"]:
@@ -147,21 +188,41 @@ def gui(url: str, server, ddir: str, minimized: bool):
         return False
 
     window.events.closing += on_closing
-    tray_icon = pystray.Icon(APP_NAME, make_icon(), APP_NAME, pystray.Menu(
-        pystray.MenuItem("Öffnen", show, default=True),
-        pystray.MenuItem("Mit Windows starten", toggle_autostart, checked=lambda item: autostart_enabled()),
-        pystray.MenuItem("Datenordner öffnen", open_dir),
-        pystray.Menu.SEPARATOR,
-        pystray.MenuItem("Beenden", quit_app),
-    ))
+    if server is None:
+        menu = pystray.Menu(
+            pystray.MenuItem("Öffnen", show, default=True),
+            pystray.MenuItem("Datenordner öffnen", open_dir),
+            pystray.MenuItem("Windows-Dienst entfernen …", remove_service),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("Fenster schließen (Dienst läuft weiter)", quit_app),
+        )
+    else:
+        menu = pystray.Menu(
+            pystray.MenuItem("Öffnen", show, default=True),
+            pystray.MenuItem("Mit Windows starten", toggle_autostart, checked=lambda item: autostart_enabled()),
+            pystray.MenuItem("Als Windows-Dienst einrichten …", install_service),
+            pystray.MenuItem("Datenordner öffnen", open_dir),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("Beenden", quit_app),
+        )
+    tray_icon = pystray.Icon(APP_NAME, make_icon(), title, menu)
     tray_icon.run_detached()
     webview.start(private_mode=False, storage_path=os.path.join(ddir, "webview"))
     # Fenster weg (Beenden) -> alles stoppen
-    server.should_exit = True
+    if server is not None:
+        server.should_exit = True
     try:
         tray_icon.stop()
     except Exception:
         pass
+
+
+def message_yesno(text: str) -> bool:
+    try:
+        import ctypes
+        return ctypes.windll.user32.MessageBoxW(0, text, APP_NAME, 0x24) == 6
+    except Exception:
+        return False
 
 
 def already_running() -> bool:
@@ -182,15 +243,65 @@ def main():
     ap.add_argument("--minimized", action="store_true")
     ap.add_argument("--no-window", action="store_true")
     ap.add_argument("--selftest", action="store_true")
+    ap.add_argument("--host", default="127.0.0.1", help="nur für --service-install: 0.0.0.0 = WebUI im Netzwerk")
+    ap.add_argument("--service-run", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--service-install", action="store_true")
+    ap.add_argument("--service-remove", action="store_true")
+    ap.add_argument("--service-status", action="store_true")
+    ap.add_argument("--migrate-from", help=argparse.SUPPRESS)
+    ap.add_argument("--quiet", action="store_true", help="keine Meldungsfenster (für Skripte)")
     args = ap.parse_args()
 
-    os.makedirs(args.data, exist_ok=True)
-    os.environ["COLLECTOR_DB"] = os.path.join(args.data, "collector.db")
-    handlers = [logging.FileHandler(os.path.join(args.data, "datacollector.log"), encoding="utf-8")]
-    if sys.stderr:
-        handlers.append(logging.StreamHandler(sys.stderr))
-    logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
-                        format="%(asctime)s %(levelname)s %(name)s: %(message)s", handlers=handlers, force=True)
+    from app import win_service
+    if args.service_run:
+        win_service.run_as_service()
+        return 0
+    if args.service_install or args.service_remove or args.service_status:
+        say = (lambda t: print(t)) if args.quiet else info_box
+        if args.service_status:
+            st = win_service.status()
+            print(st or "nicht installiert")
+            return 0 if st == "running" else 1
+        if not win_service.is_admin():
+            message_box("Dafür sind Administratorrechte nötig (Rechtsklick → Als Administrator ausführen).")
+            return 1
+        try:
+            if args.service_install:
+                target = win_service.service_data_dir()
+                src = os.path.join(args.migrate_from or data_dir(), "collector.db")
+                dst = os.path.join(target, "collector.db")
+                if os.path.exists(src) and not os.path.exists(dst):
+                    import shutil
+                    shutil.copy2(src, dst)
+                    for sub in ("opcua",):
+                        if os.path.isdir(os.path.join(os.path.dirname(src), sub)):
+                            shutil.copytree(os.path.join(os.path.dirname(src), sub), os.path.join(target, sub),
+                                            dirs_exist_ok=True)
+                port = args.port if "--port" in sys.argv else win_service.DEFAULT_PORT
+                msg = win_service.install(port, args.host)
+                say(msg + f"\n\nDaten: {target}\nZur Bedienung einfach Datencollector.exe öffnen"
+                    + (f" oder im Browser http://<server>:{port}" if args.host != "127.0.0.1" else "") + ".")
+            else:
+                say(win_service.remove())
+            return 0
+        except Exception as e:
+            message_box(f"Fehler: {e}")
+            return 1
+
+    # Läuft der Dienst? Dann nur das Fenster zur Bedienung öffnen
+    if not args.selftest and not args.no_window and win_service.status() == "running":
+        url = f"http://127.0.0.1:{win_service.DEFAULT_PORT}"
+        if wait_ready(url, 10):
+            if already_running():
+                message_box("Das Fenster ist bereits geöffnet (Symbol im Infobereich).")
+                return 0
+            gui(url, None, win_service.service_data_dir(), args.minimized)
+            return 0
+        message_box("Der Windows-Dienst läuft, antwortet aber nicht. Log: "
+                    + os.path.join(win_service.service_data_dir(), "datacollector.log"))
+        return 1
+
+    setup_env_and_logging(args.data)
 
     if not args.selftest and already_running():
         message_box("Der Datencollector läuft bereits. Öffnen über das Symbol im Infobereich (rechts unten).")
@@ -220,7 +331,8 @@ def main():
             print("GUI-Import fehlgeschlagen:", e)
             ok_gui = False
         drivers = {}
-        for mod in ("pymssql", "pymysql", "psycopg", "s7commplus", "s7", "pymodbus", "paho.mqtt.client", "influxdb_client", "asyncua.sync"):
+        for mod in ("pymssql", "pymysql", "psycopg", "s7commplus", "s7", "pymodbus", "paho.mqtt.client", "influxdb_client", "asyncua.sync",
+                    "win32serviceutil", "servicemanager"):
             try:
                 __import__(mod)
                 drivers[mod] = "ok"

@@ -3,3 +3,4 @@ pywebview==6.*
 pystray==0.19.*
 Pillow==13.*
 pyinstaller==6.*
+pywin32==312
