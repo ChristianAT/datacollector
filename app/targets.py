@@ -1,7 +1,8 @@
 """Schreibziele: InfluxDB, Microsoft SQL Server, MariaDB/MySQL, PostgreSQL.
 
 Jedes Ziel hat einen eigenen Puffer und Schreib-Thread. Ist ein Ziel nicht
-erreichbar, puffert es (max. MAX_BUFFER Datensätze) und schreibt nach, sobald
+erreichbar, puffert es – erst im Speicher, dann auf der Festplatte (Größe
+einstellbar, Standard 3 GB, übersteht Neustarts) – und schreibt nach, sobald
 es wieder geht. Andere Ziele laufen unabhängig weiter.
 
 Ein Datensatz (Record) ist neutral:
@@ -11,6 +12,7 @@ from __future__ import annotations
 
 import collections
 import datetime as dt
+import os
 import json
 import logging
 import re
@@ -18,11 +20,27 @@ import threading
 import time
 
 from . import store
+from .diskqueue import DiskQueue
 from .plugins.base import Field
 
 log = logging.getLogger(__name__)
-MAX_BUFFER = 200_000
+MEM_MAX = 20_000          # so viele Datensätze bleiben höchstens im Speicher
+SPILL_AFTER_S = 30        # schlägt das Schreiben so lange fehl, wandert der Speicherpuffer auf die Platte
 BATCH = 5000
+DEFAULT_BUFFER_MB = 3072  # Festplatten-Puffer pro Datenbank
+
+
+def buffer_settings() -> dict:
+    s = store.get_setting("buffer", {}) or {}
+    try:
+        mb = float(s.get("max_mb") or os.environ.get("BUFFER_MAX_MB") or DEFAULT_BUFFER_MB)
+    except ValueError:
+        mb = DEFAULT_BUFFER_MB
+    return {"max_mb": max(10.0, mb), "warn_pct": float(s.get("warn_pct") or 80)}
+
+
+def buffer_dir() -> str:
+    return os.path.join(os.path.dirname(os.path.abspath(store.DB_PATH)), "puffer")
 
 
 def _api_msg(e) -> str:
@@ -445,6 +463,9 @@ TARGET_TYPES: dict[str, type[Target]] = {c.type_id: c for c in (InfluxTarget, Ms
 
 
 # ============================================================ Worker/Manager
+_FLUSH_LOCKS: dict[int, threading.Lock] = collections.defaultdict(threading.Lock)
+
+
 class TargetWorker:
     def __init__(self, cfg: dict):
         self.cfg = cfg
@@ -453,17 +474,57 @@ class TargetWorker:
         self.buffer: collections.deque = collections.deque()
         self.lock = threading.Lock()
         self.status = {"ok": None, "last_error": None, "last_write": None, "written": 0, "dropped": 0}
+        self.fail_since = None
+        bs = buffer_settings()
+        self.max_mb = bs["max_mb"]
+        try:
+            self.disk = DiskQueue(os.path.join(buffer_dir(), f"ziel_{self.id}.db"), self.max_mb)
+        except Exception as e:  # z. B. Datenträger schreibgeschützt -> nur Speicherpuffer
+            log.error("[%s] Festplatten-Puffer nicht verfügbar: %s", cfg["name"], e)
+            self.disk = None
         self._stop = threading.Event()
         self.thread = threading.Thread(target=self._run, name=f"target-{self.id}", daemon=True)
         self.thread.start()
 
     def add(self, records):
         with self.lock:
-            free = MAX_BUFFER - len(self.buffer)
-            if len(records) > free:
-                self.status["dropped"] += len(records) - max(free, 0)
-                records = records[:max(free, 0)]
-            self.buffer.extend(records)
+            if self.disk is not None and len(self.disk):
+                spill = records  # Reihenfolge wahren: solange auf der Platte etwas wartet, dorthin
+            else:
+                self.buffer.extend(records)
+                spill = None
+                if len(self.buffer) > MEM_MAX:
+                    spill = list(self.buffer)
+                    self.buffer.clear()
+        if spill:
+            self._to_disk(spill)
+
+    def _to_disk(self, records):
+        if self.disk is None:
+            with self.lock:  # Notfall: nur Speicher, älteste verwerfen
+                self.buffer.extend(records)
+                over = len(self.buffer) - MEM_MAX * 10
+                for _ in range(max(0, over)):
+                    self.buffer.popleft()
+                if over > 0:
+                    self.status["dropped"] += over
+            return
+        try:
+            dropped = self.disk.put(records)
+        except Exception as e:
+            log.error("[%s] Festplatten-Puffer: %s", self.cfg["name"], e)
+            self.status["dropped"] += len(records)
+            return
+        if dropped:
+            self.status["dropped"] += dropped
+            log.warning("[%s] Puffer voll (%s MB): %s älteste Datensätze verworfen", self.cfg["name"], self.max_mb, dropped)
+
+    def _spill_memory(self):
+        with self.lock:
+            recs = list(self.buffer)
+            self.buffer.clear()
+        if recs:
+            self._to_disk(recs)
 
     def stop(self):
         self._stop.set()
@@ -471,14 +532,42 @@ class TargetWorker:
     def _run(self):
         while not self._stop.wait(2):
             self.flush()
+            if self.fail_since and time.time() - self.fail_since > SPILL_AFTER_S and self.buffer:
+                self._spill_memory()
+        if getattr(self, "discard", False):  # Ziel gelöscht -> Puffer wegwerfen
+            self.target.close()
+            if self.disk is not None:
+                self.disk.close()
+                for suffix in ("", "-wal", "-shm"):
+                    try:
+                        os.remove(self.disk.path + suffix)
+                    except OSError:
+                        pass
+            return
         self.flush()
+        self._spill_memory()  # Rest sichern, damit nach einem Neustart nichts fehlt
         self.target.close()
+        if self.disk is not None:
+            self.disk.close()
 
     def flush(self):
-        with self.lock:
-            batch = [self.buffer[i] for i in range(min(BATCH, len(self.buffer)))]
+        with _FLUSH_LOCKS[self.id]:
+            # erst die ältesten Daten von der Platte, dann den Speicher
+            for _ in range(20):  # max. 20 Pakete pro Runde, damit Stop nicht hängt
+                if not self._flush_once():
+                    break
+                if self._stop.is_set():
+                    break
+
+    def _flush_once(self) -> bool:
+        from_disk = self.disk is not None and len(self.disk) > 0
+        if from_disk:
+            ids, batch = self.disk.peek(BATCH)
+        else:
+            with self.lock:
+                batch = [self.buffer[i] for i in range(min(BATCH, len(self.buffer)))]
         if not batch:
-            return
+            return False
         try:
             self.target.write(batch)
             ok = True
@@ -493,17 +582,28 @@ class TargetWorker:
             if self.status.get("last_error") != msg:
                 log.warning("[%s] Schreibfehler: %s", self.cfg["name"], msg)
             self.status.update(ok=False, last_error=msg)
-            return
-        with self.lock:
-            for _ in range(min(len(batch), len(self.buffer))):
-                self.buffer.popleft()
+            self.fail_since = self.fail_since or time.time()
+            return False
+        if from_disk:
+            self.disk.remove_upto(ids[-1], len(ids))
+        else:
+            with self.lock:
+                for _ in range(min(len(batch), len(self.buffer))):
+                    self.buffer.popleft()
         if ok:
+            self.fail_since = None
             self.status["written"] += len(batch)
             self.status.update(ok=True, last_error=None, last_write=time.time())
+        return True
 
     def snapshot(self):
         with self.lock:
-            return {**self.status, "buffered": len(self.buffer)}
+            mem = len(self.buffer)
+        disk = len(self.disk) if self.disk is not None else 0
+        used = self.disk.used_bytes() if self.disk is not None and disk else 0
+        return {**self.status, "buffered": mem + disk, "buffer_disk": disk,
+                "buffer_mb": round(used / 1048576, 1), "buffer_max_mb": self.max_mb,
+                "buffer_pct": round(100 * used / (self.max_mb * 1048576), 1)}
 
 
 class TargetManager:
@@ -513,10 +613,13 @@ class TargetManager:
 
     def reload(self):
         with self.lock:
+            all_ids = {t["id"] for t in store.list_targets()}
             cfgs = {t["id"]: t for t in store.list_targets() if t["enabled"] and t["type"] in TARGET_TYPES}
+            mb = buffer_settings()["max_mb"]
             for tid in list(self.workers):
                 w = self.workers[tid]
-                if tid not in cfgs or cfgs[tid] != w.cfg:
+                if tid not in cfgs or cfgs[tid] != w.cfg or w.max_mb != mb:
+                    w.discard = tid not in all_ids
                     w.stop()
                     del self.workers[tid]
             for tid, cfg in cfgs.items():
@@ -542,6 +645,7 @@ class TargetManager:
             w = self.workers.get(t["id"])
             out[t["id"]] = {"name": t["name"], "type": t["type"], "enabled": t["enabled"],
                             **(w.snapshot() if w else {"ok": None, "written": 0, "buffered": 0, "dropped": 0,
+                                                       "buffer_pct": 0, "buffer_mb": 0,
                                                        "last_error": None})}
         return out
 

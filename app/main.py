@@ -19,12 +19,13 @@ from .collector import browse_connection, manager, test_connection
 from .plugins import REGISTRY, load_plugins
 from .targets import TARGET_TYPES, targets
 from . import notify
+from . import targets as targets_mod
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("datacollector")
 STATIC = os.path.join(os.path.dirname(__file__), "static")
-VERSION = "0.12.0"
+VERSION = "0.13.0"
 
 
 @asynccontextmanager
@@ -56,6 +57,11 @@ def _monitor_states():
     for tid, st in targets.status().items():
         if st.get("enabled"):
             out[f"t{tid}"] = (f"Datenbank „{st['name']}“", st.get("ok") is False, st.get("last_error"))
+            warn = targets_mod.buffer_settings()["warn_pct"]
+            pct = st.get("buffer_pct") or 0
+            out[f"b{tid}"] = (f"Puffer für „{st['name']}“", pct >= warn,
+                              f"zu {pct:.0f} % gefüllt ({st.get('buffer_mb', 0)} von {st.get('buffer_max_mb', 0):.0f} MB). "
+                              "Ist der Puffer voll, werden die ältesten Werte verworfen.")
     return out
 
 
@@ -425,6 +431,23 @@ async def history(q: HistoryQuery):
 
 
 # ---------- Benachrichtigung ----------
+class BufferSettings(BaseModel):
+    max_mb: float = PField(3072, ge=10, le=1_000_000)
+    warn_pct: float = PField(80, ge=1, le=100)
+
+
+@app.get("/api/buffer")
+def get_buffer():
+    return {**targets_mod.buffer_settings(), "dir": targets_mod.buffer_dir()}
+
+
+@app.put("/api/buffer")
+def put_buffer(b: BufferSettings):
+    store.set_setting("buffer", b.model_dump())
+    targets.reload()
+    return {"ok": True}
+
+
 @app.get("/api/notify")
 def get_notify():
     return {**notify.masked_cfg(), "monitor": monitor.snapshot(),

@@ -318,6 +318,7 @@ function updateDetailStatus() {
 // ---------- Datenbanken (Schreibziele) ----------
 async function loadTargets() {
   TARGETS = await api("/api/targets");
+  loadBuffer().catch(() => {});
   renderTargetList();
   renderTarget();
 }
@@ -336,7 +337,22 @@ function renderTargetList() {
   }).join("") || `<li class="muted">Noch keine Datenbank</li>`;
   $$("#targetList li[data-id]").forEach(li => li.onclick = () => { TSEL = +li.dataset.id; renderTargetList(); renderTarget(); });
   const st = TSTATUS[TSEL], info = $("#targetStatus");
-  if (info && st) info.textContent = `${st.written} geschrieben · Puffer ${st.buffered} · verworfen ${st.dropped}` + (st.last_error ? `\nLetzter Fehler: ${st.last_error}` : "");
+  if (info && st) info.textContent = `${st.written} geschrieben · Puffer ${st.buffered}` +
+    (st.buffer_disk ? ` (davon ${st.buffer_disk} auf Festplatte, ${st.buffer_mb} MB = ${st.buffer_pct} %)` : "") +
+    ` · verworfen ${st.dropped}` + (st.last_error ? `\nLetzter Fehler: ${st.last_error}` : "");
+}
+
+async function loadBuffer() {
+  const f = $("#bufferForm"); if (!f) return;
+  const b = await api("/api/buffer");
+  f.elements.max_mb.value = b.max_mb; f.elements.warn_pct.value = b.warn_pct;
+  f.onsubmit = async e => {
+    e.preventDefault();
+    try {
+      await api("/api/buffer", {method: "PUT", body: {max_mb: Number(f.elements.max_mb.value), warn_pct: Number(f.elements.warn_pct.value)}});
+      $(".result", f).textContent = "Gespeichert.";
+    } catch (err) { $(".result", f).textContent = "Fehler: " + err.message; }
+  };
 }
 
 function targetFormHtml(t) {

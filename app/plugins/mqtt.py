@@ -89,7 +89,7 @@ class MqttPlugin(ConnectionPlugin):
         Field("tls", "TLS", "select", "aus", options=["aus", "an"], help="Meist Port 8883"),
         Field("client_id", "Client-ID", help="Leer = automatisch"),
         Field("qos", "QoS", "select", "0", options=["0", "1"]),
-        Field("mode", "Schreiben", "select", "jeder Zyklus",
+        Field("mode", "MQTT-Werte schreiben", "select", "jeder Zyklus",
               options=["jeder Zyklus", "nur neue Nachrichten"],
               help="'jeder Zyklus': letzter Wert in jedem Abfrageintervall. "
                    "'nur neue Nachrichten': nur wenn seit dem letzten Zyklus etwas kam."),

@@ -35,6 +35,14 @@
     <aside>
       <button id="newTarget" class="primary wide">+ Neue Datenbank</button>
       <ul id="targetList"></ul>
+      <form id="bufferForm" class="card small">
+        <b>Puffer bei Ausfall</b>
+        <label>Größe pro Datenbank (MB)<input name="max_mb" type="number" min="10" step="1"></label>
+        <label>Warnen ab (%)<input name="warn_pct" type="number" min="1" max="100" step="1"></label>
+        <p class="help">Ist eine Datenbank nicht erreichbar, werden die Werte auf der Festplatte zwischengespeichert
+          (übersteht auch Neustarts) und später nachgeschrieben. 1 GB ≈ 8 Mio. Werte. Die Warnung geht über die Benachrichtigung.</p>
+        <button>Speichern</button> <span class="result help"></span>
+      </form>
     </aside>
     <div id="targetDetail" class="detail"><p class="muted">In welche Datenbanken geschrieben wird, legst du hier an.
       Pro Verbindung wählst du dann unter „Einstellungen → Schreiben nach“ aus, welche davon sie benutzt.</p></div>

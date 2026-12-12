@@ -1,9 +1,10 @@
 # Datencollector
 
-Docker-Container für Unraid: liest Werte aus Geräten und schreibt sie in eine oder mehrere Datenbanken.
+Liest Werte aus Geräten und schreibt sie in eine oder mehrere Datenbanken. Läuft als Docker-Container (z. B. auf Unraid), als Windows-Programm oder direkt auf einem Raspberry Pi.
 
-* **Quellen (Verbindungen):** Siemens S7 (S7CommPlus), Siemens S7 (PUT/GET), Modbus TCP, MQTT, OPC UA, Modbus RTU (RS485), SNMP, Fronius (Solar API), KEBA-Wallbox (UDP), evcc, HTTP/REST (JSON), Shelly, Tasmota, Home Assistant, IP-Symcon, Stromzähler-Lesekopf (SML/D0, USB/TCP/WLAN), Wasserzähler (AI-on-the-Edge), SQL-Abfragen (MSSQL/MariaDB/PostgreSQL), Simulator
+* **Quellen (Verbindungen):** Siemens S7 (S7CommPlus), Siemens S7 (PUT/GET), Modbus TCP mit Gerätevorlagen (SMA, Fronius, SolarEdge/SunSpec, Eastron, KEBA), Modbus RTU (RS485), MQTT, OPC UA, SNMP, Fronius (Solar API), KEBA-Wallbox (UDP), evcc, HTTP/REST (JSON), Shelly, Tasmota, Home Assistant, IP-Symcon, Stromzähler-Lesekopf (SML/D0, USB/TCP/WLAN), Wasserzähler (AI-on-the-Edge), SQL-Abfragen (MSSQL/MariaDB/PostgreSQL), Simulator
 * **Ziele (Datenbanken):** InfluxDB 2.x, Microsoft SQL Server, MariaDB/MySQL, PostgreSQL – pro Verbindung auswählbar
+
 Alles wird über die Weboberfläche eingerichtet: Verbindung anlegen, Variablen wählen, starten.
 
 ## Inhalt
@@ -12,12 +13,17 @@ Alles wird über die Weboberfläche eingerichtet: Verbindung anlegen, Variablen 
 |---|---|
 | `app/main.py` | WebUI-Server und REST-API (FastAPI) |
 | `app/collector.py` | Ein Lese-Thread pro Verbindung, automatische Wiederverbindung |
-| `app/targets.py` | Schreibziele (InfluxDB, MSSQL, MariaDB, PostgreSQL); je Ziel eigener Puffer (bis 200 000 Datensätze) |
+| `app/targets.py` | Schreibziele (InfluxDB, MSSQL, MariaDB, PostgreSQL), je Ziel eigener Schreib-Thread und Puffer |
+| `app/diskqueue.py` | Festplatten-Puffer bei Datenbank-Ausfall (`/data/puffer/`) |
+| `app/notify.py` | Benachrichtigungen bei Störungen |
 | `app/store.py` | Konfiguration in SQLite unter `/data/collector.db` |
 | `app/plugins/` | Verbindungstypen. Jede Datei = ein Typ, wird automatisch geladen |
 | `app/static/` | Weboberfläche |
 | `unraid/datacollector.xml` | Unraid-Vorlage |
+| `docker-compose.yml` | Beispiel für Docker Compose |
 | `build-on-unraid.sh` | Baut das Image direkt auf Unraid und installiert die Vorlage |
+| `linux/install.sh` | Installation ohne Docker (Raspberry Pi, Debian, Ubuntu) |
+| `windows/` | Windows-Programm (Start, Dienst, Build-Skript) |
 
 ## Installation auf Unraid
 
@@ -29,14 +35,10 @@ Bei jedem Push auf `main` baut GitHub Actions das Image `ghcr.io/badfrog18/datac
    wget -O /boot/config/plugins/dockerMan/templates-user/my-Datencollector.xml \
      https://raw.githubusercontent.com/badfrog18/datacollector/main/unraid/datacollector.xml
    ```
-   (Bei privatem Repo die Datei `unraid/datacollector.xml` stattdessen von Hand dorthin kopieren.)
 2. Unraid: **Docker → Container hinzufügen → Vorlage „Datencollector“**. Port (Standard 8090) und optional ein WebUI-Passwort setzen, anwenden.
 3. WebUI öffnen: `http://<unraid-ip>:8090`
 
-**Update:** Code auf GitHub pushen → Action abwarten → in Unraid beim Container „Update“ (bzw. „Nach Updates suchen“) klicken. Die Konfiguration bleibt in `/mnt/user/appdata/datacollector`.
-
-Ist das Paket auf ghcr.io privat, einmalig im Unraid-Terminal anmelden:
-`docker login ghcr.io -u badfrog18` (als Passwort einen GitHub-Token mit Recht `read:packages`).
+**Update:** In Unraid im Docker-Reiter „Nach Updates suchen“ und beim Container „Update anwenden“ klicken (oder „Aktualisierung erzwingen“). Danach die Weboberfläche mit Strg+F5 neu laden. Die Konfiguration bleibt in `/mnt/user/appdata/datacollector`. Die laufende Version steht unter `http://<unraid-ip>:8090/api/status`.
 
 Ohne GitHub geht es weiterhin lokal: Ordner nach `/mnt/user/appdata/datacollector-src` kopieren und `bash build-on-unraid.sh` ausführen.
 
@@ -44,12 +46,12 @@ Ohne GitHub geht es weiterhin lokal: Ordner nach `/mnt/user/appdata/datacollecto
 
 1. Reiter **Datenbanken → + Neue Datenbank**: Typ wählen (InfluxDB, MSSQL, MariaDB, PostgreSQL), Zugangsdaten eintragen → *Verbindung testen* → *Speichern*. Es können beliebig viele Datenbanken angelegt werden.
    InfluxDB-Token unter *Load Data → API Tokens* anlegen (Schreibrecht auf den Bucket genügt).
-2. **+ Neue Verbindung** → Typ *Siemens S7 (S7CommPlus)*, IP der SPS, TLS `auto`.
-3. **Variablen suchen** liest die Symboltabelle aus der SPS – Variablen anhaken und übernehmen. Oder **+ Variable** und Adresse eintippen.
+2. **+ Neue Verbindung** → Typ wählen (z. B. *Siemens S7 (S7CommPlus)*, *Fronius (Solar API)*, *Modbus TCP*), IP bzw. Zugangsdaten eintragen. Die Hinweise zu den einzelnen Typen stehen weiter unten.
+3. **Variablen suchen** liest die verfügbaren Werte aus dem Gerät (bei der SPS die Symboltabelle, bei Modbus die gewählte Gerätevorlage) – anhaken und übernehmen. Oder **+ Variable** und Adresse eintippen.
 4. In den Einstellungen der Verbindung unter **Schreiben nach** die Datenbanken anhaken. Nichts angehakt = in alle aktiven Datenbanken.
 5. **Test lesen** prüft alles einmal, ohne zu schreiben. Dann **Starten**.
 
-### Adressen
+### Adressen (Siemens S7)
 
 * Symbolisch (nur S7CommPlus, auch optimierte DBs): `Datenbaustein.Variable`, z. B. `PV_Daten.Leistung`, `Motor.Status.Ein`. Structs/Arrays werden in einzelne Felder zerlegt.
 * Absolut (beide S7-Typen): `DB1.DBD0` (REAL), `DB1.DBW4` (INT), `DB1.DBX6.0` (BOOL), `DB1.DBB7`, `MW10`, `M0.1`, `E0.0`/`I0.0`, `A0.0`/`Q0.0`.
@@ -58,7 +60,7 @@ Ohne GitHub geht es weiterhin lokal: Ordner nach `/mnt/user/appdata/datacollecto
 
 ### So landen die Daten in der Datenbank
 
-**InfluxDB:** Measurement = Verbindungsname (oder eigenes, pro Verbindung oder Variable), Tag `connection=<Verbindungsname>` + eigene Tags (z. B. `standort=keller`), Feld = Variablenname, Wert × Faktor + Offset.
+**InfluxDB:** Measurement = Verbindungsname (oder eigenes, pro Verbindung oder Variable), Tag `connection=<Verbindungsname>` + eigene Tags (z. B. `standort=keller`), Feld = Variablenname, Wert × Faktor + Offset. Alle Zahlen werden als Float geschrieben, damit es keine Feldtyp-Konflikte gibt (InfluxDB lehnt z. B. `21` nach `21.4` im selben Feld ab).
 
 **MSSQL / MariaDB / PostgreSQL:** Eine Zeile pro Wert („langes Format“), die Tabelle (Standard `messwerte`) wird beim ersten Schreiben automatisch angelegt:
 
@@ -80,23 +82,75 @@ FROM messwerte ORDER BY verbindung, feld, zeit DESC;
 ```
 Der Datenbank-Benutzer braucht Rechte für `CREATE TABLE` (einmalig) und `INSERT`. Alternativ die Tabelle vorher selbst anlegen.
 
-Fällt eine Datenbank aus, puffert der Collector für genau diese Datenbank und schreibt nach, sobald sie wieder erreichbar ist. Die anderen laufen unabhängig weiter.
+### Puffer bei Datenbank-Ausfall
+
+Fällt eine Datenbank aus, puffert der Collector für genau diese Datenbank und schreibt alles nach, sobald sie wieder erreichbar ist; die anderen laufen unabhängig weiter.
+* Nach 30 s Ausfall (oder ab 20 000 wartenden Datensätzen) wandert der Puffer auf die Festplatte (`/data/puffer/`, unter Windows im Datenordner). Er übersteht damit auch einen Neustart des Containers bzw. Rechners.
+* Größe pro Datenbank im Reiter **Datenbanken → Puffer bei Ausfall**, Standard **3 GB**. Ein Wert braucht ca. 130 Byte, 1 GB ≈ 8 Mio. Werte. Beispiel: 100 Variablen im Sekundentakt = 4,3 Mio. Werte in 12 h ≈ 560 MB.
+* Ist der Puffer voll, werden die ältesten Werte verworfen. Ab dem eingestellten Füllstand (Standard 80 %) kommt eine Warnung über die Benachrichtigung.
+
+### Schreiben nur bei Änderung
+
+Standardmäßig wird jeder gelesene Wert geschrieben (jede Abfrage). In den Verbindungseinstellungen kann **Schreiben: nur bei Änderung** gewählt werden:
+* **Totzone:** geschrieben wird erst, wenn sich der Wert um *mehr* als diesen Betrag gegenüber dem zuletzt geschriebenen Wert ändert (z. B. `0.5` für 0,5 °C). `0` = jede Änderung.
+* **Spätestens schreiben nach (s):** Pflicht-Schreiben, auch wenn sich nichts ändert (Standard 600 s), damit Diagramme keine Lücken haben. `0` = nie.
+* Jede Variable kann das überschreiben (z. B. Zählerstände immer schreiben, Temperaturen nur bei Änderung). Die Anzeige in der Oberfläche zeigt weiterhin jeden gelesenen Wert.
+
+## Verlauf (Datenbank-Viewer)
+
+Reiter **Verlauf**: Datenbank wählen, links bis zu 8 Variablen anhaken, Zeitraum wählen (1 h … 1 Jahr). Die Werte werden direkt aus InfluxDB, MSSQL, MariaDB oder PostgreSQL gelesen und auf ca. 1 Punkt pro Bildschirmpixel gemittelt, damit auch ein Jahr flott lädt. Im Diagramm Bereich aufziehen = Zoom, Doppelklick = zurück; Werte beim Überfahren in der Legende; *CSV* exportiert die angezeigten Daten. Standardmäßig bekommt jede Variable ein eigenes Diagramm (unterschiedliche Einheiten), abschaltbar.
+
+## Benachrichtigung
+
+Reiter **Benachrichtigung**: Kanäle anlegen (E-Mail/SMTP, Pushover, Telegram, ntfy, Gotify, Discord oder eine beliebige [Apprise-URL](https://github.com/caronc/apprise/wiki)) und mit *Testen* prüfen.
+Ist eine gestartete Verbindung oder eine aktive Datenbank länger als die eingestellte Zeit (Standard 5 min) gestört oder ein Puffer über der Warnschwelle, kommt eine Meldung mit Fehlertext; optional eine Erinnerung alle x Stunden und eine Entwarnung, sobald es wieder läuft.
+
+## Siemens S7: TIA-Portal-Einstellungen (S7-1214C G2)
+
+* **S7CommPlus (empfohlen):** PUT/GET wird nicht gebraucht. Bei der G2 ist „Nur sichere PG/PC- und HMI-Kommunikation“ fest aktiv, deshalb TLS auf `auto` oder `an` lassen.
+* Für symbolischen Zugriff im DB bei den Variablen „Erreichbar aus HMI/OPC UA/Web API“ angehakt lassen.
+* Ist ein Zugriffsschutz/Passwort oder die lokale Benutzerverwaltung aktiv, Passwort (und ggf. Benutzer mit HMI-Zugriffsrecht) in der Verbindung eintragen.
+* **Fallback PUT/GET:** In den CPU-Eigenschaften „Zugriff über PUT/GET-Kommunikation durch entfernten Partner erlauben“ aktivieren, betroffene DBs auf „nicht optimiert“ stellen, Verbindungstyp *Siemens S7 (PUT/GET, klassisch)*, Rack 0 / Slot 1.
+
+Zertifikatsprüfung: Ohne CA-Datei bzw. Fingerprint wird das SPS-Zertifikat nicht geprüft (Verbindung trotzdem verschlüsselt). Wer prüfen will, legt das exportierte SPS-Zertifikat in `/mnt/user/appdata/datacollector/` ab und trägt `/data/<datei>.pem` als CA ein.
 
 ## Modbus TCP
 
 * Verbindung: IP, Port (502), Unit-ID, Byte-/Wortreihenfolge für 32/64-Bit-Werte (meist ABCD, z. B. SMA/Fronius; manche Geräte CDAB).
-* **Adressierung:** „0-basiert“ = Adresse wie im Protokoll. Steht im Handbuch z. B. 40001 bzw. „Register 1“, „1-basiert“ wählen und nur die Registernummer (1) eintragen. Die führende 3/4 der 30001/40001-Schreibweise wird über den *Registertyp* gewählt.
+* **Adressierung:** „0-basiert“ = Adresse wie im Protokoll. Zählt das Handbuch ab 1 („Register 1“ = erstes Register), „1-basiert“ wählen. Bei der alten Schreibweise 30001/40001 (3 = Input-, 4 = Holding-Register) die führende Ziffer weglassen und über den *Registertyp* wählen, also 40001 → Holding Register, Adresse 1, 1-basiert.
+  Ausnahme: SunSpec-Geräte (Fronius, SolarEdge) und SMA verwenden echte Registernummern wie 40071 oder 30775 – diese direkt mit „0-basiert“ eintragen (die Gerätevorlagen machen das automatisch).
 * Variable: Registertyp (Holding FC3, Input FC4, Coil FC1, diskreter Eingang FC2), Adresse, Datentyp (INT16 … FLOAT64, BOOL, STRING). BOOL aus Register: Bit 0–15 angeben. Reihenfolge und Unit-ID lassen sich pro Variable überschreiben.
-* Benachbarte Register werden automatisch in einer Anfrage gelesen (max. 120). Lehnt das Gerät einen Block ab, wird einzeln gelesen.
+* Benachbarte Register werden automatisch in einer Anfrage gelesen (max. 120). Lehnt das Gerät einen Block ab, wird einzeln gelesen; klappt das dauerhaft nur einzeln (z. B. KEBA), merkt sich der Collector das.
+
+## Modbus-Gerätevorlagen
+
+Bei Modbus TCP und Modbus RTU kann in der Verbindung eine **Gerätevorlage** gewählt werden. Danach listet **Variablen suchen** die passenden Register mit Datentyp und Faktor; einfach anhaken und übernehmen.
+
+| Vorlage | Unit-ID | Hinweise |
+|---|---|---|
+| SMA Wechselrichter | 3 | Modbus im Gerät (Sunny Portal/Weboberfläche) einschalten. Nachts liefert SMA „ungültig“ (NaN) – diese Werte werden nicht geschrieben. |
+| Fronius (SunSpec Float) | 1 | In der Weboberfläche des Wechselrichters unter *Modbus* (Gen24: *Kommunikation → Modbus*) „Datenexport über Modbus: TCP“ und **SunSpec Model Type: float** einstellen. Adressierung 0-basiert. |
+| Fronius Smart Meter | 200 | Zähler am Fronius-Wechselrichter, abgefragt über dessen IP (Float, Modell 213). |
+| SolarEdge / SunSpec Int+SF | 1 | Für SolarEdge und andere SunSpec-Geräte mit Ganzzahl + Skalierungsfaktor (Modell 101–103). |
+| Eastron SDM630/SDM120/SDM72 | 1 | Stromzähler, meist am RS485-Bus. |
+| KEBA P30 x-Serie / P40 | 255 | Wallbox, siehe Abschnitt KEBA. |
+
+Eigene Variablen können zwei neue Felder nutzen: **Skalierungsregister (SunSpec)** – Wert = Rohwert × 10^SF – und **Ungültiger Rohwert** (z. B. `0x8000`), der dann nicht geschrieben wird.
+
+## Modbus RTU (RS485)
+
+* **Seriell:** USB-RS485-Adapter, Schnittstelle z. B. `/dev/ttyUSB0` (Linux/Pi/Docker) oder `COM3` (Windows); Baudrate, Parität, Stoppbits laut Gerät.
+* **RTU über TCP:** für Gateways (z. B. Waveshare, USR), die RTU-Telegramme unverändert über TCP weitergeben. (Gateways, die auf Modbus TCP übersetzen, einfach als *Modbus TCP* anlegen.)
+* Mehrere Geräte am selben Bus: eine Verbindung anlegen und bei den Variablen die **Unit-ID abweichend** setzen. Mehrere Verbindungen auf derselben Schnittstelle sind auch möglich – sie teilen sich den Anschluss und fragen nacheinander ab.
+* **Docker/Unraid:** den Adapter an den Container durchreichen. In der Unraid-Vorlage „Add another Path, Port, Variable, Label or Device“ → *Device* → `/dev/ttyUSB0`. Am besten den stabilen Pfad `/dev/serial/by-id/…` verwenden.
+* **Raspberry Pi:** das Installationsskript fügt den Dienstbenutzer der Gruppe `dialout` hinzu.
 
 ## MQTT
 
-* Der Collector **abonniert** Topics und merkt sich die letzte Nachricht. Pro Abfrageintervall wird dieser Wert geschrieben. Mit „Schreiben: nur neue Nachrichten“ wird nur geschrieben, wenn seit dem letzten Zyklus etwas Neues kam.
+* Der Collector **abonniert** Topics und merkt sich die letzte Nachricht. Pro Abfrageintervall wird dieser Wert geschrieben. Mit „MQTT-Werte schreiben: nur neue Nachrichten“ wird nur geschrieben, wenn seit dem letzten Zyklus etwas Neues kam.
 * Variable: Topic (Wildcards `+`/`#` erlaubt, dann zählt die neueste passende Nachricht), optional JSON-Pfad (`ENERGY.Power`, `sensors[0].value`), Datentyp auto/zahl/bool/text. `ON/OFF`, `true/false`, `ein/aus` werden zu bool.
 * **Variablen suchen** lauscht 5 s auf dem Topic-Filter der Verbindung (Standard `#`) und listet alle Topics bzw. JSON-Felder mit aktuellem Wert zum Anhaken.
 * „Max. Alter“ verhindert, dass alte (z. B. retained) Werte endlos weitergeschrieben werden, wenn ein Gerät offline ist.
-
-Hinweis: Alle Zahlen werden als Float nach InfluxDB geschrieben, damit es keine Feldtyp-Konflikte gibt (InfluxDB lehnt z. B. `21` nach `21.4` im selben Feld ab).
 
 ## OPC UA
 
@@ -105,6 +159,39 @@ Hinweis: Alle Zahlen werden als Float nach InfluxDB geschrieben, damit es keine 
 * Security: `None` oder `Basic256Sha256` / `Aes128_Sha256_RsaOaep` / `Aes256_Sha256_RsaPss` mit *Sign* bzw. *SignAndEncrypt*; Benutzer/Passwort oder anonym.
 * Bei Security ≠ None erzeugt der Collector ein eigenes Client-Zertifikat (`/data/opcua/client_cert.der`, unter Windows im Datenordner). Viele Server (z. B. S7-1500, KEPServer) lehnen es beim ersten Mal ab – dann im Server unter „abgelehnte Zertifikate“ als vertrauenswürdig markieren.
 * Alle Werte einer Verbindung werden in einer Anfrage gelesen; einzelne fehlerhafte Knoten (z. B. `BadNodeIdUnknown`) blockieren die anderen nicht.
+
+## Fronius
+
+Zwei Wege, je nach Geschmack auch beide gleichzeitig:
+* **Fronius (Solar API):** nur IP eintragen, nichts am Wechselrichter einstellen. **Variablen suchen** listet Leistungsfluss (`powerflow.Site.P_PV`, `P_Grid` (negativ = Einspeisung), `P_Load`, `P_Akku`), Wechselrichter- (`inverter.PAC.Value`, …), Smart-Meter- (`meter.0.…`) und Speicherwerte. Nachts fehlende Werte werden nicht geschrieben.
+* **Modbus TCP** mit den Vorlagen *Fronius (SunSpec Float)* und *Fronius Smart Meter* (Unit-ID 200). Am Wechselrichter muss Modbus TCP aktiviert und *float* eingestellt sein.
+
+## KEBA-Wallbox
+
+* **KEBA Wallbox (UDP)** für P20/P30 c- und x-Serie: IP eintragen. Bei der c-Serie muss DIP-Schalter **DSW1.3 auf ON** stehen. Werte: Ladeleistung `P`, Energie der Ladung `E pres`, Zählerstand `E total` (kWh), Ströme, Spannungen, Ladezustand.
+* Die KEBA antwortet immer an **UDP-Port 7090** – der Collector muss diesen Port empfangen können. Unter Docker/Unraid also Netzwerktyp *Host* verwenden oder `7090/udp` freigeben. Läuft auf demselben Rechner schon **evcc** mit der KEBA, ist der Port belegt: dann die Werte einfach über die **evcc**-Verbindung lesen.
+* **P30 x-Serie (ab Software 1.11) und P40:** alternativ über **Modbus TCP** mit der Vorlage *KEBA P30 x-Serie / P40* (Modbus in der Weboberfläche der Wallbox aktivieren). UDP und Modbus nicht gleichzeitig verwenden. Die KEBA liefert nur einen Wert pro Anfrage – der Collector erkennt das und fragt automatisch einzeln ab.
+
+## evcc
+
+* evcc-URL eintragen (z. B. `http://192.168.178.60:7070`). **Variablen suchen** listet PV-, Netz-, Haus- und Akkuleistung sowie alle Ladepunkte (`loadpoints[0].chargePower`, `loadpoints[0].chargedEnergy`, …).
+
+## Stromzähler (Lesekopf)
+
+**USB-Lesekopf / TCP (Typ „Stromzähler (SML/D0-Lesekopf)“)**
+* Protokoll **SML** (die meisten modernen Zähler: eHZ, ISKRA MT175/MT631, EasyMeter, Logarex, Holley) – 9600 Baud 8N1. Am Zähler ggf. die PIN eingeben und „InF on“ setzen, sonst fehlen Leistung und Nachkommastellen.
+* Protokoll **D0 / IEC 62056-21** (ältere Zähler mit Textausgabe) – oft 300 Baud 7E1 mit Abfrage `/?!`.
+* Anschluss seriell (`/dev/ttyUSB0`, `COM4`) oder **TCP** (ser2net, WLAN-Leseköpfe im Transparent-/Bridge-Modus).
+* Variable = OBIS-Kennzahl, z. B. `1-0:1.8.0` (Bezug), `1-0:2.8.0` (Einspeisung), `1-0:16.7.0` (aktuelle Leistung). **Variablen suchen** zeigt alle Werte des Zählers mit Einheit. SML liefert Zählerstände meist in **Wh** (Faktor 0,001 für kWh).
+
+**WLAN-Lesekopf mit Tasmota (Typ „Stromzähler (WLAN-Lesekopf, Tasmota)“)**
+* Für Hichi, bitShake, Volkszähler-WiFi u. a. mit Tasmota-SML-Skript. IP eintragen, **Variablen suchen** listet die Werte aus dem Skript (z. B. `MT681.Total_in`, `MT681.Power_cur`).
+
+## Wasser-/Gaszähler (AI-on-the-Edge)
+
+* Für [AI-on-the-Edge-Device](https://github.com/jomjol/AI-on-the-edge-device) auf einer ESP32-CAM. IP eintragen, **Variablen suchen** bietet Zählerstand, Verbrauch pro Minute, Rohwert und vorherigen Wert an.
+* Werte mit Lesefehler (z. B. „Rate too high“ oder nicht erkannte Ziffern) werden nicht geschrieben – in der Datenbank landen nur plausible Zählerstände.
+* Abfrageintervall ruhig auf die Erkennungsrunde des Geräts abstimmen (meist 5 Minuten = 300 s).
 
 ## HTTP/REST (JSON)
 
@@ -136,126 +223,15 @@ Universeller Adapter für alles, was Werte als JSON über HTTP liefert (Wechselr
 * Variable = Objekt-ID (z. B. `12345`). Alle Variablen werden gesammelt in einer Anfrage gelesen.
 * **Variablen suchen** listet alle Variablen mit Ort im Objektbaum (max. 2000); mit „Suchen ab Objekt-ID“ nur unterhalb einer Kategorie.
 
-## Modbus-Gerätevorlagen
-
-Bei Modbus TCP und Modbus RTU kann in der Verbindung eine **Gerätevorlage** gewählt werden. Danach listet **Variablen suchen** die passenden Register mit Datentyp und Faktor; einfach anhaken und übernehmen.
-
-| Vorlage | Unit-ID | Hinweise |
-|---|---|---|
-| SMA Wechselrichter | 3 | Modbus im Gerät (Sunny Portal/Weboberfläche) einschalten. Nachts liefert SMA „ungültig“ (NaN) – diese Werte werden nicht geschrieben. |
-| Fronius (SunSpec Float) | 1 | Am Wechselrichter: Kommunikation → Modbus → „Datenexport über Modbus: TCP“, **Sunspec Model Type: float**. Adressierung bleibt 0-basiert. |
-| SolarEdge / SunSpec Int+SF | 1 | Für SolarEdge und andere SunSpec-Geräte mit Ganzzahl + Skalierungsfaktor (Modell 101–103). |
-| Eastron SDM630/SDM120/SDM72 | 1 | Stromzähler, meist am RS485-Bus. |
-
-Eigene Variablen können zwei neue Felder nutzen: **Skalierungsregister (SunSpec)** – Wert = Rohwert × 10^SF – und **Ungültiger Rohwert** (z. B. `0x8000`), der dann nicht geschrieben wird.
-
-## Modbus RTU (RS485)
-
-* **Seriell:** USB-RS485-Adapter, Schnittstelle z. B. `/dev/ttyUSB0` (Linux/Pi/Docker) oder `COM3` (Windows); Baudrate, Parität, Stoppbits laut Gerät.
-* **RTU über TCP:** für Gateways (z. B. Waveshare, USR), die RTU-Telegramme ungewandelt über TCP weitergeben. (Gateways, die auf Modbus TCP übersetzen, einfach als *Modbus TCP* anlegen.)
-* Mehrere Geräte am selben Bus: eine Verbindung anlegen und bei den Variablen die **Unit-ID abweichend** setzen. Mehrere Verbindungen auf derselben Schnittstelle sind auch möglich – sie teilen sich den Anschluss und fragen nacheinander ab.
-* **Docker/Unraid:** den Adapter an den Container durchreichen. In der Unraid-Vorlage „Add another Path, Port, Variable, Label or Device“ → *Device* → `/dev/ttyUSB0`. Am besten den stabilen Pfad `/dev/serial/by-id/…` verwenden.
-* **Raspberry Pi:** das Installationsskript fügt den Dienstbenutzer der Gruppe `dialout` hinzu.
-
 ## SNMP
 
 * v1, v2c (Community) und v3 (Benutzer, SHA/SHA-256/SHA-512/MD5, AES/DES).
 * Variable = OID, z. B. `1.3.6.1.2.1.1.3.0` (Laufzeit), `1.3.6.1.2.1.2.2.1.10.1` (empfangene Bytes Port 1), USV-MIB: `1.3.6.1.2.1.33.1.2.4.0` (Akkuladung %).
 * **Variablen suchen** durchläuft den Baum ab „Suchen ab OID“ (max. 3000 Werte).
 
-## Stromzähler (Lesekopf)
-
-**USB-Lesekopf / TCP (Typ „Stromzähler (SML/D0-Lesekopf)“)**
-* Protokoll **SML** (die meisten modernen Zähler: eHZ, ISKRA MT175/MT631, EasyMeter, Logarex, Holley) – 9600 Baud 8N1. Am Zähler ggf. die PIN eingeben und „InF on“ setzen, sonst fehlen Leistung und Nachkommastellen.
-* Protokoll **D0 / IEC 62056-21** (ältere Zähler mit Textausgabe) – oft 300 Baud 7E1 mit Abfrage `/?!`.
-* Anschluss seriell (`/dev/ttyUSB0`, `COM4`) oder **TCP** (ser2net, WLAN-Leseköpfe im Transparent-/Bridge-Modus).
-* Variable = OBIS-Kennzahl, z. B. `1-0:1.8.0` (Bezug), `1-0:2.8.0` (Einspeisung), `1-0:16.7.0` (aktuelle Leistung). **Variablen suchen** zeigt alle Werte des Zählers mit Einheit. SML liefert Zählerstände meist in **Wh** (Faktor 0,001 für kWh).
-
-**WLAN-Lesekopf mit Tasmota (Typ „Stromzähler (WLAN-Lesekopf, Tasmota)“)**
-* Für Hichi, bitShake, Volkszähler-WiFi u. a. mit Tasmota-SML-Skript. IP eintragen, **Variablen suchen** listet die Werte aus dem Skript (z. B. `MT681.Total_in`, `MT681.Power_cur`).
-
-## Wasser-/Gaszähler (AI-on-the-Edge)
-
-* Für [AI-on-the-Edge-Device](https://github.com/jomjol/AI-on-the-edge-device) auf einer ESP32-CAM. IP eintragen, **Variablen suchen** bietet Zählerstand, Verbrauch pro Minute, Rohwert und vorherigen Wert an.
-* Werte mit Lesefehler (z. B. „Rate too high“ oder nicht erkannte Ziffern) werden nicht geschrieben – in der Datenbank landen nur plausible Zählerstände.
-* Abfrageintervall ruhig auf die Erkennungsrunde des Geräts abstimmen (meist 5 Minuten = 300 s).
-
-## Schreiben nur bei Änderung
-
-Standardmäßig wird jeder gelesene Wert geschrieben (jede Abfrage). In den Verbindungseinstellungen kann **Schreiben: nur bei Änderung** gewählt werden:
-* **Totzone:** geschrieben wird erst, wenn sich der Wert um *mehr* als diesen Betrag gegenüber dem zuletzt geschriebenen Wert ändert (z. B. `0.5` für 0,5 °C). `0` = jede Änderung.
-* **Spätestens schreiben nach (s):** Pflicht-Schreiben, auch wenn sich nichts ändert (Standard 600 s), damit Diagramme keine Lücken haben. `0` = nie.
-* Jede Variable kann das überschreiben (z. B. Zählerstände immer schreiben, Temperaturen nur bei Änderung). Die Anzeige in der Oberfläche zeigt weiterhin jeden gelesenen Wert.
-
-## Fronius
-
-Zwei Wege, je nach Geschmack auch beide gleichzeitig:
-* **Fronius (Solar API):** nur IP eintragen, nichts am Wechselrichter einstellen. **Variablen suchen** listet Leistungsfluss (`powerflow.Site.P_PV`, `P_Grid` (negativ = Einspeisung), `P_Load`, `P_Akku`), Wechselrichter- (`inverter.PAC.Value`, …), Smart-Meter- (`meter.0.…`) und Speicherwerte. Nachts fehlende Werte werden nicht geschrieben.
-* **Modbus TCP** mit den Vorlagen *Fronius (SunSpec Float)* und *Fronius Smart Meter* (Unit-ID 200). Am Wechselrichter muss Modbus TCP aktiviert und *float* eingestellt sein.
-
-## KEBA-Wallbox
-
-* **KEBA Wallbox (UDP)** für P20/P30 c- und x-Serie: IP eintragen. Bei der c-Serie muss DIP-Schalter **DSW1.3 auf ON** stehen. Werte: Ladeleistung `P`, Energie der Ladung `E pres`, Zählerstand `E total` (kWh), Ströme, Spannungen, Ladezustand.
-* Die KEBA antwortet immer an **UDP-Port 7090** – der Collector muss diesen Port empfangen können. Unter Docker/Unraid also Netzwerktyp *Host* verwenden oder `7090/udp` freigeben. Läuft auf demselben Rechner schon **evcc** mit der KEBA, ist der Port belegt: dann die Werte einfach über die **evcc**-Verbindung lesen.
-* **P30 x-Serie (ab Software 1.11) und P40:** alternativ über **Modbus TCP** mit der Vorlage *KEBA P30 x-Serie / P40* (Modbus in der Weboberfläche der Wallbox aktivieren). UDP und Modbus nicht gleichzeitig verwenden. Die KEBA liefert nur einen Wert pro Anfrage – der Collector erkennt das und fragt automatisch einzeln ab.
-
-## evcc
-
-* evcc-URL eintragen (z. B. `http://192.168.178.60:7070`). **Variablen suchen** listet PV-, Netz-, Haus- und Akkuleistung sowie alle Ladepunkte (`loadpoints[0].chargePower`, `loadpoints[0].chargedEnergy`, …).
-
 ## SQL als Quelle
 
 Zusätzlich können MSSQL/MariaDB/PostgreSQL auch als **Verbindung** (Quelle) angelegt werden: jede Variable ist eine `SELECT`-Abfrage, die erste Zeile wird gelesen (mehrere Spalten = mehrere Felder). Schreibende Befehle werden abgelehnt, die Transaktion wird immer zurückgerollt.
-
-## TIA-Portal-Einstellungen für die S7-1214C G2
-
-* **S7CommPlus (empfohlen):** PUT/GET wird nicht gebraucht. Bei der G2 ist „Nur sichere PG/PC- und HMI-Kommunikation“ fest aktiv, deshalb TLS auf `auto` oder `an` lassen.
-* Für symbolischen Zugriff im DB bei den Variablen „Erreichbar aus HMI/OPC UA/Web API“ angehakt lassen.
-* Ist ein Zugriffsschutz/Passwort oder die lokale Benutzerverwaltung aktiv, Passwort (und ggf. Benutzer mit HMI-Zugriffsrecht) in der Verbindung eintragen.
-* **Fallback PUT/GET:** In den CPU-Eigenschaften „Zugriff über PUT/GET-Kommunikation durch entfernten Partner erlauben“ aktivieren, betroffene DBs auf „nicht optimiert“ stellen, Verbindungstyp *Siemens S7 (PUT/GET, klassisch)*, Rack 0 / Slot 1.
-
-Zertifikatsprüfung: Ohne CA-Datei bzw. Fingerprint wird das SPS-Zertifikat nicht geprüft (Verbindung trotzdem verschlüsselt). Wer prüfen will, legt das exportierte SPS-Zertifikat in `/mnt/user/appdata/datacollector/` ab und trägt `/data/<datei>.pem` als CA ein.
-
-## Neuen Verbindungstyp hinzufügen
-
-Datei `app/plugins/meintyp.py` anlegen:
-
-```python
-from .base import ConnectionPlugin, Field
-
-class MeinTyp(ConnectionPlugin):
-    type_id = "meintyp"
-    label = "Mein Gerät"
-    connection_fields = [Field("host", "IP-Adresse", required=True)]
-    variable_fields = [Field("register", "Register", "number", required=True)]
-
-    def connect(self): ...            # self.params enthält die Verbindungsfelder
-    def disconnect(self): ...
-    def read(self, variables):        # jede Variable: {"id", "name", <variable_fields>}
-        return {v["id"]: 42 for v in variables}
-```
-
-Image neu bauen, fertig – Formulare in der WebUI entstehen automatisch aus `connection_fields`/`variable_fields`.
-
-## Bibliotheken
-
-* [s7commplus](https://pypi.org/project/s7commplus/) 0.9.0 (S7CommPlus V1/V2-TLS/V3, symbolischer Zugriff). Getestet vom Autor an S7-1200 (FW 4.x) und S7-1500; die **S7-1200 G2 ist dort nicht ausdrücklich validiert**.
-* [python-snap7](https://pypi.org/project/python-snap7/) 3.8 (S7comm PUT/GET)
-* [apprise](https://pypi.org/project/apprise/) (Benachrichtigungen)
-* [asyncua](https://pypi.org/project/asyncua/) 2.2 (OPC UA)
-* [pymodbus](https://pypi.org/project/pymodbus/) 3.16 (Modbus TCP)
-* [paho-mqtt](https://pypi.org/project/paho-mqtt/) 2.1 (MQTT)
-* [pymssql](https://pypi.org/project/pymssql/), [PyMySQL](https://pypi.org/project/PyMySQL/), [psycopg 3](https://pypi.org/project/psycopg/) (SQL)
-* [influxdb-client](https://pypi.org/project/influxdb-client/) (InfluxDB 2.x; 1.8 über Kompatibilitäts-API)
-
-## Verlauf (Datenbank-Viewer)
-
-Reiter **Verlauf**: Datenbank wählen, links bis zu 8 Variablen anhaken, Zeitraum wählen (1 h … 1 Jahr). Die Werte werden direkt aus InfluxDB, MSSQL, MariaDB oder PostgreSQL gelesen und auf ca. 1 Punkt pro Bildschirmpixel gemittelt, damit auch ein Jahr flott lädt. Im Diagramm Bereich aufziehen = Zoom, Doppelklick = zurück; Werte beim Überfahren in der Legende; *CSV* exportiert die angezeigten Daten. Standardmäßig bekommt jede Variable ein eigenes Diagramm (unterschiedliche Einheiten), abschaltbar.
-
-## Benachrichtigung
-
-Reiter **Benachrichtigung**: Kanäle anlegen (E-Mail/SMTP, Pushover, Telegram, ntfy, Gotify, Discord oder eine beliebige [Apprise-URL](https://github.com/caronc/apprise/wiki)) und mit *Testen* prüfen.
-Ist eine gestartete Verbindung oder eine aktive Datenbank länger als die eingestellte Zeit (Standard 5 min) gestört, kommt eine Meldung mit Fehlertext; optional eine Erinnerung alle x Stunden und eine Entwarnung, sobald es wieder läuft.
 
 ## Raspberry Pi / Linux
 
@@ -285,15 +261,44 @@ docker run -d --name datacollector --restart unless-stopped -p 8090:8080 -v /opt
 * **Download:** auf GitHub unter *Releases* (bzw. bei jedem Build unter *Actions → Windows-Programm bauen → Artifacts*).
 * Starten per Doppelklick. Die Oberfläche öffnet sich in einem eigenen Fenster (Edge WebView2, in Windows 11 enthalten).
 * **Fenster schließen = weiter im Infobereich** (Symbol rechts unten), das Sammeln läuft weiter. Beenden: Rechtsklick auf das Symbol → *Beenden*.
-* Tray-Menü: *Öffnen*, *Mit Windows starten* (Autostart, startet minimiert), *Datenordner öffnen*, *Beenden*.
+* Tray-Menü: *Öffnen*, *Mit Windows starten* (Autostart, startet minimiert), *Als Windows-Dienst einrichten …*, *Datenordner öffnen*, *Beenden*.
 * Daten und Log: `%LOCALAPPDATA%\Datencollector` (`collector.db`, `datacollector.log`). Eine Konfiguration aus dem Docker-Container lässt sich über *Sicherung → Export/Import* übernehmen.
 * Der interne Server lauscht nur auf `127.0.0.1` und ist im Netzwerk nicht sichtbar.
-* Parameter: `--minimized` (im Tray starten), `--no-window` (nur Collector, z. B. als Dienst mit NSSM), `--data <Ordner>`, `--port <Nr>` (interner Port, Standard 8091).
+* Parameter: `--minimized` (im Tray starten), `--no-window` (nur Collector ohne Fenster), `--data <Ordner>`, `--port <Nr>` (interner Port, Standard 8091).
 * **Windows Server / Dauerbetrieb ohne Anmeldung:** Tray-Menü → *Als Windows-Dienst einrichten …* (fragt nach Administratorrechten) oder in einer Admin-Konsole `Datencollector.exe --service-install`. Der Dienst „Datencollector“ startet automatisch mit Windows, läuft ohne angemeldeten Benutzer und wird nach Abstürzen neu gestartet. Die bisherige Konfiguration wird übernommen; Daten danach in `%ProgramData%\Datencollector`. Zur Bedienung einfach `Datencollector.exe` öffnen – das Fenster verbindet sich mit dem Dienst. Mit `--service-install --host 0.0.0.0 --port 8090` ist die Oberfläche zusätzlich im Netzwerk per Browser erreichbar (dann WebUI-Passwort setzen: Umgebungsvariablen `WEBUI_USER`/`WEBUI_PASSWORD` systemweit). Entfernen: Tray-Menü oder `--service-remove`.
 * **Domäne / Dienstkonto:** Standard ist LocalSystem. Für Zugriff auf Netzwerkressourcen bzw. MSSQL mit Windows-Anmeldung unter einem Domänenkonto installieren: `Datencollector.exe --service-install --service-user FIRMA\svc-collector --service-password ...` oder mit gMSA: `--service-user FIRMA\gmsa-collector$` (ohne Passwort). Das Recht „Als Dienst anmelden“ und Schreibrechte auf den Datenordner werden automatisch gesetzt.
 * **MSSQL mit Windows-Anmeldung:** In der Datenbank (Ziel oder Quelle) „Anmeldung: Windows (Konto des Programms/Dienstes)“ wählen – dann wird das Konto verwendet, unter dem der Collector läuft (z. B. das Dienstkonto bzw. bei LocalSystem das Computerkonto `FIRMA\SERVER$`). Alternativ „Windows-Benutzer“ mit `FIRMA\benutzer` und Passwort.
 * Windows SmartScreen warnt beim ersten Start, weil die EXE nicht signiert ist: *Weitere Informationen → Trotzdem ausführen*.
 * Selbst bauen: Python 3.12 installieren, dann `powershell -ExecutionPolicy Bypass -File windows\build.ps1`.
+
+## Neuen Verbindungstyp hinzufügen
+
+Datei `app/plugins/meintyp.py` anlegen:
+
+```python
+from .base import ConnectionPlugin, Field
+
+class MeinTyp(ConnectionPlugin):
+    type_id = "meintyp"
+    label = "Mein Gerät"
+    connection_fields = [Field("host", "IP-Adresse", required=True)]
+    variable_fields = [Field("register", "Register", "number", required=True)]
+
+    def connect(self): ...            # self.params enthält die Verbindungsfelder
+    def disconnect(self): ...
+    def read(self, variables):        # jede Variable: {"id", "name", <variable_fields>}
+        return {v["id"]: 42 for v in variables}
+```
+
+`read()` liefert pro Variable einen Wert oder eine Exception; fehlt eine Variable im Ergebnis, wird für sie in diesem Zyklus nichts geschrieben. Optional `supports_browse = True` und `browse()` für „Variablen suchen“.
+
+Image neu bauen, fertig – Formulare in der WebUI entstehen automatisch aus `connection_fields`/`variable_fields`.
+
+## Bibliotheken
+
+Alle verwendeten Bibliotheken mit Lizenz stehen in [THIRD_PARTY.md](THIRD_PARTY.md), die Versionen in `requirements.txt`. Wichtig zu wissen:
+* [s7commplus](https://pypi.org/project/s7commplus/) 0.9.0 (S7CommPlus V1/V2-TLS/V3, symbolischer Zugriff) ist vom Autor an S7-1200 (FW 4.x) und S7-1500 getestet; die **S7-1200 G2 ist dort nicht ausdrücklich validiert**.
+* [influxdb-client](https://pypi.org/project/influxdb-client/) spricht InfluxDB 2.x; InfluxDB 1.8 geht über deren Kompatibilitäts-API.
 
 ## Lizenz
 
