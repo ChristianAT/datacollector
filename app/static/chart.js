@@ -8,7 +8,7 @@ window.DCChart = (() => {
   const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
   const escH = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
   const fmtDur = s => s < 60 ? `${s} s` : s < 3600 ? `${Math.round(s / 60)} min` : s < 86400 ? `${(s / 3600).toFixed(1)} h` : `${(s / 86400).toFixed(1)} Tage`;
-  const fmtNum = v => v == null ? "–" : Math.abs(v) >= 1000 ? v.toLocaleString("de-AT", {maximumFractionDigits: 1}) : v.toLocaleString("de-AT", {maximumFractionDigits: 3});
+  const fmtNum = v => v == null ? "–" : Math.abs(v) >= 1000 ? v.toLocaleString(DCI18N.locale(), {maximumFractionDigits: 1}) : v.toLocaleString(DCI18N.locale(), {maximumFractionDigits: 3});
 
   // Lücken: 0 = alle Werte verbinden, sonst Abstand in Sekunden, ab dem die Linie unterbrochen wird (Ausfall)
   const GAP_KEY = "dc_gap";
@@ -69,7 +69,7 @@ window.DCChart = (() => {
           if (!u.series[j + 1].show) return;
           rows += `<div class="r"><span class="sw" style="background:${s.color}"></span><span class="n">${escH(s.label)}</span><b>${fmtNum(lastVal(u.data[j + 1], i))}</b></div>`;
         });
-        tt.innerHTML = `<div class="t">${new Date(u.data[0][i] * 1000).toLocaleString("de-AT")}</div>` + rows;
+        tt.innerHTML = `<div class="t">${new Date(u.data[0][i] * 1000).toLocaleString(DCI18N.locale())}</div>` + rows;
         tt.style.display = "";
         const w = tt.offsetWidth, h = tt.offsetHeight, W = u.over.clientWidth;
         const x = l + 14 + w > W ? l - w - 14 : l + 14;
@@ -103,12 +103,12 @@ window.DCChart = (() => {
           {stroke: ink, grid: {stroke: grid, width: 1}, ticks: {stroke: grid}, space: 70,
            values: (u, vals) => { const span = (u.scales.x.max - u.scales.x.min);
              return vals.map(v => { const dt = new Date(v * 1000);
-               return span > 2 * 86400 ? dt.toLocaleDateString("de-AT", {day: "2-digit", month: "2-digit"}) + (span < 10 * 86400 ? " " + dt.toLocaleTimeString("de-AT", {hour: "2-digit", minute: "2-digit"}) : "")
-                                       : dt.toLocaleTimeString("de-AT", {hour: "2-digit", minute: "2-digit"}); }); }},
+               return span > 2 * 86400 ? dt.toLocaleDateString(DCI18N.locale(), {day: "2-digit", month: "2-digit"}) + (span < 10 * 86400 ? " " + dt.toLocaleTimeString(DCI18N.locale(), {hour: "2-digit", minute: "2-digit"}) : "")
+                                       : dt.toLocaleTimeString(DCI18N.locale(), {hour: "2-digit", minute: "2-digit"}); }); }},
           {stroke: ink, grid: {stroke: grid, width: 1}, ticks: {stroke: grid}, size: 60, values: (u, vals) => vals.map(fmtNum)},
         ],
         series: [
-          {label: "Zeit", value: (u, v) => v == null ? "–" : new Date(v * 1000).toLocaleString("de-AT")},
+          {label: "Zeit", value: (u, v) => v == null ? "–" : new Date(v * 1000).toLocaleString(DCI18N.locale())},
           ...g.items.map(s => ({label: s.label, stroke: s.color, width: 2, spanGaps: false, points: {show: true, size: 6, filter: isolated},
                                 value: (u, v, si, i) => fmtNum(i == null ? v : lastVal(u.data[si], i))})),
         ],

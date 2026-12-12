@@ -41,7 +41,17 @@ def setup_env_and_logging(ddir: str):
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s", handlers=handlers, force=True)
 
 
+def _t(text: str) -> str:
+    """Meldungen und Menü in der Sprache von Windows (Übersetzungen aus static/lang)."""
+    try:
+        from app import i18n
+        return i18n.tr(text, i18n.system_lang())
+    except Exception:
+        return text
+
+
 def info_box(text: str, title: str = APP_NAME):
+    text = _t(text)
     try:
         import ctypes
         ctypes.windll.user32.MessageBoxW(0, text, title, 0x40)
@@ -55,6 +65,7 @@ def port_free(port: int) -> bool:
 
 
 def message_box(text: str, title: str = APP_NAME):
+    text = _t(text)
     try:
         import ctypes
         ctypes.windll.user32.MessageBoxW(0, text, title, 0x10)
@@ -226,20 +237,20 @@ def gui(url: str, server, ddir: str, minimized: bool):
     window.events.closing += on_closing
     if server is None:
         menu = pystray.Menu(
-            pystray.MenuItem("Öffnen", show, default=True),
-            pystray.MenuItem("Datenordner öffnen", open_dir),
-            pystray.MenuItem("Windows-Dienst entfernen …", remove_service),
+            pystray.MenuItem(_t("Öffnen"), show, default=True),
+            pystray.MenuItem(_t("Datenordner öffnen"), open_dir),
+            pystray.MenuItem(_t("Windows-Dienst entfernen …"), remove_service),
             pystray.Menu.SEPARATOR,
-            pystray.MenuItem("Fenster schließen (Dienst läuft weiter)", quit_app),
+            pystray.MenuItem(_t("Fenster schließen (Dienst läuft weiter)"), quit_app),
         )
     else:
         menu = pystray.Menu(
-            pystray.MenuItem("Öffnen", show, default=True),
-            pystray.MenuItem("Mit Windows starten", toggle_autostart, checked=lambda item: autostart_enabled()),
-            pystray.MenuItem("Als Windows-Dienst einrichten …", install_service),
-            pystray.MenuItem("Datenordner öffnen", open_dir),
+            pystray.MenuItem(_t("Öffnen"), show, default=True),
+            pystray.MenuItem(_t("Mit Windows starten"), toggle_autostart, checked=lambda item: autostart_enabled()),
+            pystray.MenuItem(_t("Als Windows-Dienst einrichten …"), install_service),
+            pystray.MenuItem(_t("Datenordner öffnen"), open_dir),
             pystray.Menu.SEPARATOR,
-            pystray.MenuItem("Beenden", quit_app),
+            pystray.MenuItem(_t("Beenden"), quit_app),
         )
     tray_icon = pystray.Icon(APP_NAME, make_icon(), title, menu)
     tray_icon.run_detached()
@@ -254,6 +265,7 @@ def gui(url: str, server, ddir: str, minimized: bool):
 
 
 def message_yesno(text: str) -> bool:
+    text = _t(text)
     try:
         import ctypes
         return ctypes.windll.user32.MessageBoxW(0, text, APP_NAME, 0x24) == 6
@@ -406,6 +418,10 @@ def main():
             ttypes = sorted(t["type_id"] for t in json.load(r))
         with get("/") as r:
             ok_ui = b"Datencollector" in r.read()
+        with urllib.request.urlopen(url + "/api/i18n", timeout=5) as r:
+            langs = json.load(r).get("languages", {})
+        print("Sprachen:", sorted(langs))
+        ok_ui = ok_ui and len(langs) >= 8
         # ohne Anmeldung muss die API gesperrt sein
         try:
             urllib.request.urlopen(url + "/api/connections", timeout=5)

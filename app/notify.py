@@ -110,6 +110,9 @@ def build_url(ch: dict) -> str:
 
 def send(channels: list[dict], title: str, body: str) -> dict:
     import apprise
+    from .i18n import tr
+    lang = get_cfg().get("lang") or "de"
+    title, body = tr(title, lang), tr(body, lang)
     results = {}
     for ch in channels:
         a = apprise.Apprise()
@@ -125,7 +128,7 @@ def send(channels: list[dict], title: str, body: str) -> dict:
 
 
 # ---------------- Einstellungen ----------------
-DEFAULTS = {"enabled": True, "delay_min": 5, "recovery": True, "repeat_h": 0, "channels": []}
+DEFAULTS = {"enabled": True, "delay_min": 5, "recovery": True, "repeat_h": 0, "channels": [], "lang": "de"}
 
 
 def get_cfg() -> dict:

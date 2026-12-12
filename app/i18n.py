@@ -1,0 +1,120 @@
+"""Übersetzungen.
+
+Quelltexte sind deutsch. Je Sprache gibt es eine Datei app/static/lang/<code>.json mit
+{"_name": "English", "<deutscher Text>": "<Übersetzung>", ...}. Platzhalter {0}, {1} … stehen für
+eingesetzte Werte (Namen, Zahlen, Fehlermeldungen). Fehlt ein Text, gilt Englisch, dann Deutsch.
+Die Weboberfläche übersetzt im Browser (static/i18n.js); hier für Meldungen aus Python
+(Benachrichtigungen, Windows-Menü).
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import threading
+
+DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "lang")
+CODE_RX = re.compile(r"^[a-z]{2,3}(-[A-Za-z]{2,4})?$")
+SOURCE = "de"
+_lock = threading.Lock()
+_cache: dict[str, dict] = {}
+
+
+def languages() -> dict[str, str]:
+    """{code: Name in der eigenen Sprache}, Deutsch immer dabei."""
+    out = {SOURCE: "Deutsch"}
+    try:
+        files = sorted(os.listdir(DIR))
+    except OSError:
+        files = []
+    for f in files:
+        code = f[:-5]
+        if f.endswith(".json") and CODE_RX.match(code) and code != SOURCE:
+            out[code] = _load(code).get("_name") or code
+    return out
+
+
+def _load(code: str) -> dict:
+    if not CODE_RX.match(code or ""):
+        return {}
+    with _lock:
+        if code not in _cache:
+            try:
+                with open(os.path.join(DIR, code + ".json"), encoding="utf-8") as f:
+                    d = json.load(f)
+                _cache[code] = {k: v for k, v in d.items() if isinstance(k, str) and isinstance(v, str)}
+            except (OSError, ValueError):
+                _cache[code] = {}
+        return _cache[code]
+
+
+def _patterns(code: str):
+    key = "\x00pat:" + code
+    with _lock:
+        if key in _cache:
+            return _cache[key]
+    pats = []
+    for k, v in _load(code).items():
+        if "{0}" in k and len(re.sub(r"\{\d+\}|[\W\d_]", "", k)) >= 3:
+            rx = "^" + re.sub(r"\\\{(\d+)\\\}", r"(?P<p\1>.+?)", re.escape(k)) + "$"
+            try:
+                pats.append((re.compile(rx, re.S), v))
+            except re.error:
+                pass
+    pats.sort(key=lambda p: -len(p[0].pattern))
+    with _lock:
+        _cache[key] = pats
+    return pats
+
+
+def _look(text: str, code: str, depth: int = 0):
+    d = _load(code)
+    if text in d:
+        return d[text]
+    if depth > 2:
+        return None
+    for rx, tpl in _patterns(code):
+        m = rx.match(text)
+        if m:
+            def sub(mm):
+                g = m.groupdict().get("p" + mm.group(1))
+                if g is None:
+                    return mm.group(0)
+                t = _look(g, code, depth + 1)
+                return t if t is not None else g
+            return re.sub(r"\{(\d+)\}", sub, tpl)
+    return None
+
+
+def tr(text: str, lang: str | None = None) -> str:
+    """Deutschen Text in die Sprache übersetzen (zeilenweise, Rest bleibt deutsch)."""
+    lang = (lang or "").strip()
+    if not text or not lang or lang == SOURCE:
+        return text
+    out = []
+    for line in str(text).split("\n"):
+        core = line.strip()
+        r = None
+        if core:
+            for code in (lang, "en"):
+                r = _look(core, code)
+                if r is not None:
+                    break
+        out.append(line.replace(core, r, 1) if r is not None else line)
+    return "\n".join(out)
+
+
+def system_lang() -> str:
+    """Sprache des Betriebssystems (für das Windows-Menü), passend zu den vorhandenen Dateien."""
+    code = ""
+    try:
+        if os.name == "nt":
+            import ctypes
+            import locale
+            code = locale.windows_locale.get(ctypes.windll.kernel32.GetUserDefaultUILanguage(), "")
+        else:
+            code = os.environ.get("LANG", "")
+    except Exception:
+        code = ""
+    code = code.split(".")[0].split("_")[0].lower()
+    return code if code in languages() else ("de" if not code else "en")

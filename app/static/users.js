@@ -4,7 +4,7 @@
   let DATA = null;
   const ROLE = {admin: "Admin", bearbeiter: "Bearbeiter", betrachter: "Betrachter"};
   const SRC = {lokal: "lokal", ad: "Domäne"};
-  const fmtTs = t => t ? new Date(t * 1000).toLocaleString("de-AT") : "–";
+  const fmtTs = t => t ? new Date(t * 1000).toLocaleString(DCI18N.locale()) : "–";
 
   window.loadUsers = async function () {
     DATA = await api("/api/users");

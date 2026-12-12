@@ -101,7 +101,7 @@ def create_user(data):
 
 def update_user(uid, data):
     cols, vals = [], []
-    for k in ("display", "pw_hash", "role", "enabled", "views", "last_login", "source"):
+    for k in ("display", "pw_hash", "role", "enabled", "views", "last_login", "source", "lang"):
         if k in data:
             v = data[k]
             if k == "views":

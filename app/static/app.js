@@ -116,7 +116,7 @@ function renderList() {
   $("#connList").innerHTML = CONNS.map(c => {
     const [txt, cls] = stateBadge(STATUS[c.id]);
     const box = MULTI ? `<input type="checkbox" class="csel"${MSEL.has(c.id) ? " checked" : ""}> ` : "";
-    return `<li data-id="${c.id}" class="${c.id === SEL && !MULTI ? "sel" : ""}"><span>${box}${esc(c.name)}<br><small>${esc(PLUGINS[c.type]?.label || c.type)}</small></span><span class="badge ${cls}" title="${esc(STATUS[c.id]?.running ? (STATUS[c.id].error || "OK") : "")}">${txt}</span></li>`;
+    return `<li data-id="${c.id}" class="${c.id === SEL && !MULTI ? "sel" : ""}"><span>${box}<span translate="no">${esc(c.name)}</span><br><small>${esc(PLUGINS[c.type]?.label || c.type)}</small></span><span class="badge ${cls}" title="${esc(STATUS[c.id]?.running ? (STATUS[c.id].error || "OK") : "")}">${txt}</span></li>`;
   }).join("") || `<li class="muted">Noch keine Verbindungen</li>`;
   $$("#connList li[data-id]").forEach(li => li.onclick = e => {
     const id = +li.dataset.id;
@@ -204,7 +204,7 @@ function renderDetail() {
   const p = PLUGINS[c.type] || {connection_fields: [], variable_fields: []};
   box.innerHTML = "";
   box.append($("#tplConn").content.cloneNode(true));
-  $(".cname", box).textContent = `${c.name} – ${p.label || c.type}`;
+  $(".cname", box).innerHTML = `<span translate="no">${esc(c.name)}</span> – <span>${esc(p.label || c.type)}</span>`;
   const form = $(".connForm", box);
   form.innerHTML = commonConnFields(c) + p.connection_fields.map(f => fieldHtml(f, c.params[f.key])).join("") +
     `<div class="full row"><button class="primary">Einstellungen speichern</button></div>`;
@@ -255,7 +255,7 @@ function renderVars(c, box) {
   $(".vars tbody", box).innerHTML = c.variables.map(v => `<tr data-vid="${v.id}">
     <td><input type="checkbox" class="vsel"></td>
     <td><input type="checkbox" class="venable"${v.enabled ? " checked" : ""}></td>
-    <td>${esc(v.name)}${v.scale !== 1 || v.offset !== 0 ? `<br><span class="help">×${v.scale} + ${v.offset}</span>` : ""}</td>
+    <td><span translate="no">${esc(v.name)}</span>${v.scale !== 1 || v.offset !== 0 ? `<br><span class="help">×${v.scale} + ${v.offset}</span>` : ""}</td>
     <td>${varDesc(v, p)}</td><td class="val">–</td><td class="ts muted">–</td>
     <td><button class="vedit">Bearbeiten</button> <button class="vdel danger">✕</button></td></tr>`).join("")
     || `<tr><td colspan="7" class="muted">Noch keine Variablen. „+ Variable“ oder „Variablen suchen“.</td></tr>`;
@@ -517,7 +517,7 @@ function updateDetailStatus() {
     const x = st.values?.[tr.dataset.vid];
     $(".val", tr).innerHTML = fmtVal(x);
     tr.classList.toggle("rowerr", !!(x && x.error));
-    $(".ts", tr).textContent = x ? new Date(x.ts * 1000).toLocaleTimeString() : "–";
+    $(".ts", tr).textContent = x ? new Date(x.ts * 1000).toLocaleTimeString(DCI18N.locale()) : "–";
   });
 }
 
@@ -539,7 +539,7 @@ function targetBadge(st) {
 function renderTargetList() {
   $("#targetList").innerHTML = TARGETS.map(t => {
     const [txt, cls] = targetBadge(TSTATUS[t.id]);
-    return `<li data-id="${t.id}" class="${t.id === TSEL ? "sel" : ""}"><span>${esc(t.name)}<br><small>${esc(TTYPES[t.type]?.label || t.type)}</small></span><span class="badge ${cls}">${txt}</span></li>`;
+    return `<li data-id="${t.id}" class="${t.id === TSEL ? "sel" : ""}"><span><span translate="no">${esc(t.name)}</span><br><small>${esc(TTYPES[t.type]?.label || t.type)}</small></span><span class="badge ${cls}">${txt}</span></li>`;
   }).join("") || `<li class="muted">Noch keine Datenbank</li>`;
   $$("#targetList li[data-id]").forEach(li => li.onclick = () => { TSEL = +li.dataset.id; renderTargetList(); renderTarget(); });
   const st = TSTATUS[TSEL], info = $("#targetStatus");
@@ -584,7 +584,7 @@ async function testTarget(form, type, id, out) {
 function renderTarget() {
   const t = TARGETS.find(x => x.id === TSEL), box = $("#targetDetail");
   if (!t) return;
-  box.innerHTML = `<div class="card"><div class="row space"><h2>${esc(t.name)} – ${esc(TTYPES[t.type]?.label || t.type)}</h2>
+  box.innerHTML = `<div class="card"><div class="row space"><h2><span translate="no">${esc(t.name)}</span> – <span>${esc(TTYPES[t.type]?.label || t.type)}</span></h2>
       <button class="danger" id="tDel">Löschen</button></div>
     <form id="tForm" class="grid" autocomplete="off">${targetFormHtml(t)}
       <div class="full row"><button class="primary">Speichern</button><button type="button" id="tTest">Verbindung testen</button></div></form>
@@ -627,6 +627,8 @@ async function loadNotify() {
   const f = $("#notifyForm");
   f.elements.enabled.checked = NOTIFY.enabled; f.elements.recovery.checked = NOTIFY.recovery;
   f.elements.delay_min.value = NOTIFY.delay_min; f.elements.repeat_h.value = NOTIFY.repeat_h;
+  const langs = (await api("/api/i18n")).languages;
+  f.elements.lang.innerHTML = Object.entries(langs).map(([k, n]) => `<option value="${esc(k)}"${k === (NOTIFY.lang || "de") ? " selected" : ""}>${esc(n)}</option>`).join("");
   $("#channelList").innerHTML = NOTIFY.channels.map(c => `<tr data-id="${c.id}">
       <td><input type="checkbox" class="chEn"${c.enabled ? " checked" : ""}></td><td>${esc(c.name)}</td>
       <td>${esc(NOTIFY.channel_types[c.type]?.label || c.type)}</td>
@@ -647,7 +649,7 @@ async function loadNotify() {
   if (!$("#notifyMonitor").textContent || $("#notifyMonitor").dataset.auto) {
     $("#notifyMonitor").dataset.auto = "1";
     $("#notifyMonitor").textContent = (d.length ? "Aktuell gestört: " + d.map(([k, v]) => `${k} (${v} min)`).join(", ") : "Aktuell keine Störung.")
-      + (m.last_send ? `\nLetzte Meldung: ${new Date(m.last_send.ts * 1000).toLocaleString()} – ${m.last_send.title}` : "");
+      + (m.last_send ? `\nLetzte Meldung: ${new Date(m.last_send.ts * 1000).toLocaleString(DCI18N.locale())} – ${m.last_send.title}` : "");
   }
 }
 
@@ -656,7 +658,7 @@ $("#notifyForm").onsubmit = async e => {
   const f = e.target;
   try {
     await api("/api/notify/settings", {method: "PUT", body: {enabled: f.elements.enabled.checked, recovery: f.elements.recovery.checked,
-      delay_min: Number(f.elements.delay_min.value || 0), repeat_h: Number(f.elements.repeat_h.value || 0)}});
+      delay_min: Number(f.elements.delay_min.value || 0), repeat_h: Number(f.elements.repeat_h.value || 0), lang: f.elements.lang.value}});
     $("#notifyResult").textContent = "Gespeichert.";
   } catch (err) { $("#notifyResult").textContent = "Fehler: " + err.message; }
 };
@@ -711,7 +713,8 @@ async function loadMe() {
   if (ME.role === "betrachter") { location.href = "/ansicht"; return false; }
   const admin = ME.role === "admin";
   ["targets", "notify", "backup", "users"].forEach(v => $(`.tab[data-view=${v}]`).classList.toggle("hidden", !admin));
-  $("#who").textContent = ME.auth_active ? (ME.user.display || ME.user.username) + " · " + ME.role_label : "";
+  $("#who").textContent = ME.auth_active ? (ME.user.display || ME.user.username) + " · " + DCI18N.t(ME.role_label) : "";
+  DCI18N.ready.then(() => DCI18N.fromAccount(ME.lang));
   $("#pwBtn").classList.toggle("hidden", !ME.can_change_password);
   $("#logoutBtn").classList.toggle("hidden", !ME.auth_active || ME.user.source === "fenster");
   $("#noAuthBanner").classList.toggle("hidden", ME.auth_active);
@@ -731,7 +734,7 @@ $("#noAuthGo").onclick = e => { e.preventDefault(); $(".tab[data-view=users]").c
 // ---------- Updates (nur Admin) ----------
 const KIND = {docker: "Docker/Unraid", "linux-service": "Linux-Dienst", windows: "Windows-Programm", "windows-service": "Windows-Dienst", python: "Python"};
 function showUpdate(u) {
-  const when = u.checked_at ? new Date(u.checked_at * 1000).toLocaleString("de-AT") : "noch nie";
+  const when = u.checked_at ? new Date(u.checked_at * 1000).toLocaleString(DCI18N.locale()) : "noch nie";
   $("#updInfo").textContent = `Installiert: ${u.current} (${KIND[u.kind] || u.kind}) · Neueste: ${u.latest || "?"} · zuletzt gesucht: ${when}`
     + (u.error ? ` · Fehler: ${u.error}` : "");
   $("#updEnabled").checked = u.enabled;

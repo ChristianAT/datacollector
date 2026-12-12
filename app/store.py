@@ -49,7 +49,8 @@ CREATE TABLE IF NOT EXISTS users (
     source TEXT NOT NULL DEFAULT 'lokal',
     enabled INTEGER NOT NULL DEFAULT 1,
     views TEXT NOT NULL DEFAULT '[]',
-    last_login REAL
+    last_login REAL,
+    lang TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS views (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -101,6 +102,8 @@ def db():
                 _db.execute("ALTER TABLE connections ADD COLUMN write TEXT NOT NULL DEFAULT '{}'")
             if "write" not in [r["name"] for r in _db.execute("PRAGMA table_info(variables)")]:
                 _db.execute("ALTER TABLE variables ADD COLUMN write TEXT NOT NULL DEFAULT '{}'")
+            if "lang" not in [r["name"] for r in _db.execute("PRAGMA table_info(users)")]:  # Sprache, seit v0.21
+                _db.execute("ALTER TABLE users ADD COLUMN lang TEXT NOT NULL DEFAULT ''")
             _db.commit()
             _migrate_influx(_db)
         return _db

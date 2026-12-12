@@ -19,7 +19,8 @@ const toLocalInput = t => { const d = new Date(t * 1000); d.setMinutes(d.getMinu
 
 async function init() {
   const me = await api("/api/me");
-  $("#who").textContent = (me.user.display || me.user.username) + " · " + me.role_label;
+  $("#who").textContent = (me.user.display || me.user.username) + " · " + DCI18N.t(me.role_label);
+  DCI18N.ready.then(() => DCI18N.fromAccount(me.lang));
   $("#toAdmin").classList.toggle("hidden", me.role === "betrachter");
   $("#pwBtn").classList.toggle("hidden", !me.can_change_password);
   $("#logoutBtn").classList.toggle("hidden", !me.auth_active || me.user.source === "fenster");
@@ -35,7 +36,7 @@ async function init() {
 }
 
 function renderList() {
-  $("#viewList").innerHTML = VIEWS.map(v => `<li data-id="${v.id}" class="${CUR && CUR.id === v.id ? "sel" : ""}"><span>${esc(v.name)}<br><small>${v.items.length} Variable(n)</small></span></li>`).join("");
+  $("#viewList").innerHTML = VIEWS.map(v => `<li data-id="${v.id}" class="${CUR && CUR.id === v.id ? "sel" : ""}"><span><span translate="no">${esc(v.name)}</span><br><small>${v.items.length} Variable(n)</small></span></li>`).join("");
   $$("#viewList li").forEach(li => li.onclick = () => select(VIEWS.find(v => v.id === +li.dataset.id)));
 }
 

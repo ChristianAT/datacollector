@@ -23,13 +23,14 @@ from .collector import browse_connection, manager, test_connection
 from .plugins import REGISTRY, load_plugins
 from .targets import TARGET_TYPES, targets
 from . import notify
+from . import i18n
 from . import targets as targets_mod
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("datacollector")
 STATIC = os.path.join(os.path.dirname(__file__), "static")
-VERSION = "0.20.2"
+VERSION = "0.21.0"
 
 
 @asynccontextmanager
@@ -77,9 +78,9 @@ monitor = notify.Monitor(_monitor_states)
 # ---------- Anmeldung und Rechte ----------
 COOKIE = "dc_session"
 LOCAL_COOKIE = "dc_local"
-PUBLIC_PATHS = {"/health", "/login", "/api/login", "/api/login-info", "/einrichtung", "/api/setup", "/local-login", "/favicon.ico"}
+PUBLIC_PATHS = {"/health", "/api/i18n", "/login", "/api/login", "/api/login-info", "/einrichtung", "/api/setup", "/local-login", "/favicon.ico"}
 # Betrachter: nur Ansichten
-VIEWER_OK = [("GET", r"/ansicht"), ("GET", r"/api/me"), ("POST", r"/api/logout"), ("PUT", r"/api/me/password"),
+VIEWER_OK = [("GET", r"/ansicht"), ("GET", r"/api/me"), ("PUT", r"/api/me/lang"), ("POST", r"/api/logout"), ("PUT", r"/api/me/password"),
              ("GET", r"/api/views"), ("POST", r"/api/views/\d+/history")]
 # nur Admin
 ADMIN_ONLY = [("*", r"/api/users.*"), ("*", r"/api/auth/.*"), ("GET", r"/api/audit"),
@@ -144,7 +145,7 @@ AUDIT_TEXT = [
     (r"/api/targets.*", "Datenbank geändert"), (r"/api/notify.*", "Benachrichtigung geändert"),
     (r"/api/buffer", "Puffer geändert"), (r"/api/import", "Konfiguration eingespielt"),
     (r"/api/users.*", "Benutzer geändert"), (r"/api/auth/.*", "Domänen-Anmeldung geändert"),
-    (r"/api/views.*", "Ansicht geändert"), (r"/api/me/password", "eigenes Passwort geändert"),
+    (r"/api/views.*", "Ansicht geändert"), (r"/api/me/password", "eigenes Passwort geändert"), (r"/api/me/lang", "Sprache geändert"),
     (r"/api/web-access", "Web-Zugang geändert"), (r"/api/update/install", "Update installiert"),
     (r"/api/update/settings", "Update-Suche geändert"),
 ]
@@ -342,7 +343,27 @@ def api_me(request: Request):
     return {"user": auth.public_user(u), "role": u["role"], "role_label": auth.ROLE_LABEL[u["role"]],
             "auth_active": auth.auth_active(), "ldap": bool(auth.ldap_settings().get("enabled")),
             "windows": sys.platform == "win32", "version": VERSION,
-            "can_change_password": u["source"] == "lokal" and u["id"] != 0}
+            "can_change_password": u["source"] == "lokal" and u["id"] != 0, "lang": u.get("lang") or ""}
+
+
+@app.get("/api/i18n")
+def api_i18n():
+    """Vorhandene Sprachen (öffentlich, auch für Anmeldeseite)."""
+    return {"languages": i18n.languages(), "source": i18n.SOURCE}
+
+
+class LangIn(BaseModel):
+    lang: str = PField(pattern=r"^[a-z]{2,3}(-[A-Za-z]{2,4})?$")
+
+
+@app.put("/api/me/lang")
+def set_own_lang(l_: LangIn, request: Request):
+    u = _user(request)
+    if l_.lang not in i18n.languages():
+        raise HTTPException(400, "Unbekannte Sprache")
+    if u["id"]:
+        auth.update_user(u["id"], {"lang": l_.lang})
+    return {"ok": True}
 
 
 class PwChange(BaseModel):
@@ -1230,6 +1251,7 @@ class NotifySettings(BaseModel):
     delay_min: float = PField(5, ge=0)
     recovery: bool = True
     repeat_h: float = PField(0, ge=0)
+    lang: str = PField("de", pattern=r"^[a-z]{2,3}(-[A-Za-z]{2,4})?$")
 
 
 class ChannelIn(BaseModel):

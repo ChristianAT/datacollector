@@ -6,6 +6,7 @@ Liest Werte aus Geräten und schreibt sie in eine oder mehrere Datenbanken. Läu
 * **Geräteliste:** alle unterstützten Geräte mit Schnittstelle und Teststand stehen in [GERAETE.md](GERAETE.md).
 * **Ziele (Datenbanken):** InfluxDB 2.x, Microsoft SQL Server, MariaDB/MySQL, PostgreSQL – pro Verbindung auswählbar
 * **Verlauf und Benutzer:** Diagramme direkt aus der Datenbank, voreingestellte Ansichten für Betrachter im Browser, Benutzerverwaltung mit Rollen (Admin/Bearbeiter/Betrachter) und Anmeldung mit Active-Directory-Konto
+* **Sprachen:** Deutsch, English, Français, Italiano, Español, Nederlands, Polski, Čeština – pro Benutzer umschaltbar (siehe *Sprache*)
 
 Alles wird über die Weboberfläche eingerichtet: Verbindung anlegen, Variablen wählen, starten.
 
@@ -19,6 +20,10 @@ Alles wird über die Weboberfläche eingerichtet: Verbindung anlegen, Variablen 
 | `app/diskqueue.py` | Festplatten-Puffer bei Datenbank-Ausfall (`/data/puffer/`) |
 | `app/notify.py` | Benachrichtigungen bei Störungen |
 | `app/auth.py` | Benutzer, Rollen, Anmeldung (lokal und Active Directory/LDAP), Ansichten, Änderungsprotokoll |
+| `app/i18n.py` | Übersetzung für Benachrichtigungen und das Windows-Tray |
+| `app/static/i18n.js` | Sprachumschaltung der Weboberfläche |
+| `app/static/lang/` | Sprachdateien (`en.json`, `fr.json` …), eine Datei pro Sprache |
+| `tools/i18n_check.py` | Prüft die Sprachdateien (fehlende Texte, Platzhalter) |
 | `app/updates.py` | Update-Suche (alle Versionen) und Update mit einem Klick (Windows) |
 | `app/store.py` | Konfiguration in SQLite unter `/data/collector.db` |
 | `app/plugins/` | Verbindungstypen. Jede Datei = ein Typ, wird automatisch geladen |
@@ -176,6 +181,17 @@ Reiter **Benutzer → Anmeldung mit Domänenkonto**:
 
 Reiter **Benachrichtigung**: Kanäle anlegen (E-Mail/SMTP, Pushover, Telegram, ntfy, Gotify, Discord oder eine beliebige [Apprise-URL](https://github.com/caronc/apprise/wiki)) und mit *Testen* prüfen.
 Ist eine gestartete Verbindung oder eine aktive Datenbank länger als die eingestellte Zeit (Standard 5 min) gestört oder ein Puffer über der Warnschwelle, kommt eine Meldung mit Fehlertext; optional eine Erinnerung alle x Stunden und eine Entwarnung, sobald es wieder läuft.
+Die Sprache der Meldungen wird im selben Reiter unter *Sprache der Meldungen* eingestellt (unabhängig von der Sprache der Oberfläche).
+
+## Sprache
+
+Die Weboberfläche gibt es auf Deutsch, Englisch, Französisch, Italienisch, Spanisch, Niederländisch, Polnisch und Tschechisch. Die Auswahl steht oben rechts im Benutzermenü und auf der Anmeldeseite.
+* Beim ersten Aufruf wird die Sprache des Browsers genommen, sonst Deutsch.
+* Mit Anmeldung wird die gewählte Sprache **pro Benutzer** gespeichert (auch für Betrachter und Domänenkonten) und gilt dann auf jedem Gerät.
+* Namen von Verbindungen, Variablen, Datenbanken und Ansichten werden nie übersetzt. Fehlt eine Übersetzung, erscheint der englische und notfalls der deutsche Text.
+* Das Windows-Programm zeigt Tray-Menü und Meldungsfenster in der Sprache von Windows.
+
+**Weitere Sprache beisteuern:** `python tools/i18n_check.py --new sv` legt `app/static/lang/sv.json` mit den englischen Texten als Vorlage an. Links steht immer der deutsche Originaltext, rechts die Übersetzung; Platzhalter wie `{0}` müssen erhalten bleiben. `_name` ist der Name der Sprache in der Sprache selbst. Danach `python tools/i18n_check.py` laufen lassen und einen Pull Request schicken – die neue Sprache erscheint automatisch in der Auswahl. Wer neue Texte in die Oberfläche einbaut, trägt sie in allen Sprachdateien nach.
 
 ## Siemens S7: TIA-Portal-Einstellungen (S7-1214C G2)
 
@@ -409,6 +425,7 @@ Der Collector fragt alle 12 Stunden bei GitHub nach der neuesten Version (nur di
 * **Anmeldung immer aktiv**, Rollen werden bei jedem Aufruf im Server geprüft (siehe *Benutzer und Anmeldung*).
 * **Passwörter und Tokens** von Geräten und Datenbanken zeigt die Oberfläche nie an (`********`). Wird die Adresse, der Port oder die Verschlüsselung einer Verbindung geändert, muss das Passwort neu eingegeben werden – so kann niemand eine Verbindung auf einen eigenen Rechner umbiegen und sich das gespeicherte Passwort schicken lassen.
 * **Export** (*Sicherung*) enthält keine Passwörter, Tokens und HTTP-Header. Nach einem Import diese neu eintragen.
+* **Sprachdateien** sind reine Daten: Übersetzungen werden nur als Text eingesetzt (nie als HTML), der Sprachcode wird streng geprüft (keine Pfade).
 * Schutz gegen Fremdseiten-Angriffe (CSRF: eigener Kopf + Origin-Prüfung), Sicherheits-Header (CSP, `X-Frame-Options`). Optional `ALLOWED_HOSTS=collector.firma.local,192.168.178.60` – dann werden nur diese Hostnamen angenommen.
 * **HTTPS:** Docker/Pi mit `HTTPS=1` (selbstsigniertes Zertifikat wird in `<Datenordner>/tls/` erzeugt, Fingerprint im Log) oder eigenes Zertifikat mit `TLS_CERT=/data/cert.pem` und `TLS_KEY=/data/key.pem`. Windows: beim *Web-Zugang im Netzwerk* Häkchen *HTTPS*. Bei Docker auf Unraid ist der Port dann `https://<unraid-ip>:8090`.
 * **Docker** läuft nicht als root, sondern als `PUID`/`PGID` (Standard 99/100 = Unraid *nobody/users*); der Datenordner wird beim Start passend übernommen. USB-Leseköpfe/RS485-Adapter, die per `--device` durchgereicht werden, bekommen automatisch die nötige Gruppe. Notfalls `RUN_AS_ROOT=1`.

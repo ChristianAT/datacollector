@@ -65,3 +65,8 @@ a.tab{text-decoration:none}
 tr.rowerr td{background:#ec464714}
 .error{white-space:pre-line}
 .error.warnmsg{color:var(--warn)}
+
+/* Sprache */
+.i18n-wait body{visibility:hidden}
+.langSel{width:auto;padding:3px 6px;font-size:13px}
+.loginlang{display:flex;justify-content:flex-end;margin:-8px -8px 4px 0}

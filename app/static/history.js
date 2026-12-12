@@ -28,7 +28,7 @@
         const k = key(c.connection, v.name), on = SELECTED.some(s => s.k === k);
         const col = on ? COLOR[k] : "transparent";
         return `<label><input type="checkbox" data-c="${esc(c.connection)}" data-m="${esc(v.measurement)}" data-f="${esc(v.name)}"${on ? " checked" : ""}>
-          <span class="sw" style="background:${col}"></span>${esc(v.name)}</label>`;
+          <span class="sw" style="background:${col}"></span><span translate="no">${esc(v.name)}</span></label>`;
       }).join("");
     }).join("") || `<p class="muted">Keine Variablen angelegt.</p>`;
     $$("#hVars input").forEach(i => i.onchange = () => {

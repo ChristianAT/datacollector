@@ -1,11 +1,12 @@
 <!DOCTYPE html>
-<html lang="de">
+<html lang="de" class="i18n-wait">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Datencollector</title>
 <link rel="stylesheet" href="/static/uPlot.min.css">
 <link rel="stylesheet" href="/static/style.css">
+<script src="/static/i18n.js"></script>
 </head>
 <body>
 <header>
@@ -19,7 +20,7 @@
     <button data-view="users" class="tab">Benutzer</button>
   </nav>
   <div id="targetBadge" class="badge">Datenbanken: ?</div>
-  <div class="row usermenu"><span id="who" class="muted"></span>
+  <div class="row usermenu"><span class="langSlot"></span><span id="who" class="muted notr"></span>
     <button id="pwBtn" class="hidden">Passwort ändern</button><button id="logoutBtn" class="hidden">Abmelden</button></div>
 </header>
 <div id="updBanner" class="banner hidden"><span id="updBannerText"></span><a href="#" id="updBannerGo">Details</a></div>
@@ -96,6 +97,7 @@
         <label>Melden nach Störung von (Minuten)<input name="delay_min" type="number" step="0.5" min="0">
           <span class="help">Kurze Aussetzer, die sich von selbst erholen, lösen nichts aus.</span></label>
         <label>Erinnerung alle (Stunden)<input name="repeat_h" type="number" step="0.5" min="0"><span class="help">0 = nur einmal</span></label>
+        <label>Sprache der Meldungen<select name="lang" translate="no"></select></label>
         <label class="inline full"><input type="checkbox" name="recovery"> Entwarnung senden, wenn es wieder läuft</label>
         <div class="full row"><button class="primary">Speichern</button></div>
       </form>
@@ -136,7 +138,7 @@
     <div class="detail">
       <div class="card">
         <div class="row space"><h2>Benutzer</h2><button id="newUser" class="primary">+ Benutzer</button></div>
-        <p class="help"><b>Admin</b>: alles. <b>Bearbeiter</b>: Verbindungen, Variablen, Verlauf und Ansichten (keine Datenbanken, Benachrichtigung, Sicherung, Benutzer). <b>Betrachter</b>: nur freigegebene Ansichten unter <a href="/ansicht">/ansicht</a>, Zeitraum frei wählbar.</p>
+        <p class="help"><b>Admin:</b> <span>alles.</span><br><b>Bearbeiter:</b> <span>Verbindungen, Variablen, Verlauf und Ansichten (keine Datenbanken, Benachrichtigung, Sicherung, Benutzer).</span><br><b>Betrachter:</b> <span>nur freigegebene Ansichten, Zeitraum frei wählbar</span> (<a href="/ansicht">/ansicht</a>).</p>
         <table><thead><tr><th>Benutzer</th><th>Name</th><th>Rolle</th><th>Herkunft</th><th>Ansichten</th><th>Letzte Anmeldung</th><th>Aktiv</th><th></th></tr></thead><tbody id="userList"></tbody></table>
         <p class="help" id="envAdminHint"></p>
       </div>
@@ -170,7 +172,8 @@
           <label class="inline"><input type="checkbox" name="https"> HTTPS (selbstsigniertes Zertifikat)</label>
           <button class="primary">Speichern</button>
         </form>
-        <p class="help">Danach ist die Oberfläche unter <code>https://&lt;dieser-rechner&gt;:&lt;port&gt;</code> (bzw. http:// ohne HTTPS; beim selbstsignierten Zertifikat einmal die Browser-Warnung bestätigen) erreichbar (Betrachter: <code>/ansicht</code>). Wirksam nach Neustart des Programms bzw. Dienstes. Windows-Firewall freigeben (als Administrator): <code id="fwCmd"></code></p>
+        <p class="help">Danach ist die Oberfläche unter https://&lt;dieser-rechner&gt;:&lt;port&gt; erreichbar (bzw. http:// ohne HTTPS; beim selbstsignierten Zertifikat einmal die Browser-Warnung bestätigen). Betrachter-Seite: /ansicht. Wirksam nach Neustart des Programms bzw. Dienstes.</p>
+        <p class="help"><span>Windows-Firewall freigeben (als Administrator):</span> <code id="fwCmd"></code></p>
         <pre class="result" id="webAccessResult"></pre>
       </div>
       <div class="card">
