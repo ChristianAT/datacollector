@@ -4,6 +4,7 @@
   // validierte Kategorienpalette, feste Reihenfolge (hell / dunkel)
   const MAX_SERIES = 8;
 
+  let MODE = "", METER = {};
   let META = null, RANGE = 86400, SELECTED = [], COLOR = {}, PLOTS = [], LAST = null, TIMER = null, ZOOM = null;
   const key = (c, f) => `${c}\u0000${f}`;
 
@@ -14,6 +15,8 @@
     sel.innerHTML = META.targets.map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join("")
       || `<option value="">– keine Datenbank angelegt –</option>`;
     if (prev && META.targets.some(t => String(t.id) === prev)) sel.value = prev;
+    METER = {};
+    META.connections.forEach(c => c.variables.forEach(v => { if (v.meter) METER[key(c.connection, v.name)] = v.meter; }));
     renderVars();
     loadViews();
     if (SELECTED.length) refresh();
@@ -28,7 +31,7 @@
         const k = key(c.connection, v.name), on = SELECTED.some(s => s.k === k);
         const col = on ? COLOR[k] : "transparent";
         return `<label><input type="checkbox" data-c="${esc(c.connection)}" data-m="${esc(v.measurement)}" data-f="${esc(v.name)}"${on ? " checked" : ""}>
-          <span class="sw" style="background:${col}"></span><span translate="no">${esc(v.name)}</span></label>`;
+          <span class="sw" style="background:${col}"></span><span translate="no">${esc(v.name)}</span>${v.meter ? ` <span class="muted" translate="no">${esc(v.meter.unit || "")}</span>` : ""}</label>`;
       }).join("");
     }).join("") || `<p class="muted">Keine Variablen angelegt.</p>`;
     $$("#hVars input").forEach(i => i.onchange = () => {
@@ -48,6 +51,15 @@
     });
   }
 
+  $("#hMode").innerHTML = DCChart.MODES.map(([v, t]) => `<option value="${v}">${t}</option>`).join("");
+  const markRange = () => $$("#hRanges button").forEach(x => x.classList.toggle("sel", +x.dataset.r === RANGE));
+  function setMode(m, keepRange) {
+    MODE = m; $("#hMode").value = m; ZOOM = null;
+    if (m && !keepRange) RANGE = DCChart.MODE_RANGE[m];
+    $("#hGap").classList.toggle("hidden", !!m);
+    markRange();
+  }
+  $("#hMode").onchange = () => { setMode($("#hMode").value); refresh(); };
   $("#hFilter").oninput = () => META && renderVars();
   $("#hTarget").onchange = () => refresh();
   $("#hSplit").onchange = () => LAST && draw(LAST);
@@ -67,6 +79,7 @@
     const end = ZOOM ? ZOOM[1] : Date.now() / 1000, start = ZOOM ? ZOOM[0] : end - RANGE;
     const width = Math.max(300, $("#hCharts").clientWidth || 900);
     $("#hInfo").textContent = "Lade …";
+    if (MODE) return refreshBars(target, start, end);
     // pro Verbindung eine Abfrage
     const groups = {};
     SELECTED.forEach(s => (groups[s.c + "\u0000" + s.m] ||= {c: s.c, m: s.m, f: []}).f.push(s.f));
@@ -85,6 +98,23 @@
     $("#hInfo").textContent = `${n} Punkte · Mittelwert je ${fmtDur(bucket)} · Bereich mit der Maus aufziehen = Zoom, Doppelklick = zurück`;
   }
 
+  async function refreshBars(target, start, end) {
+    const groups = {};
+    SELECTED.forEach(s => (groups[s.c + "\u0000" + s.m] ||= {c: s.c, m: s.m, f: []}).f.push(s.f));
+    const bars = {};
+    try {
+      await Promise.all(Object.values(groups).map(async g => {
+        const r = await api("/api/history/consumption", {method: "POST", body: {target, connection: g.c, measurement: g.m, fields: g.f, start, end, period: MODE}});
+        for (const [f, b] of Object.entries(r.bars)) bars[key(g.c, f)] = b;
+      }));
+    } catch (e) { $("#hInfo").textContent = "Fehler: " + e.message; return; }
+    LAST = {bars, start, end, mode: MODE};
+    draw(LAST);
+    const plain = SELECTED.filter(s => !METER[s.k]).length;
+    $("#hInfo").textContent = plain ? "Verbrauch = Differenz der Zählerstände. Tipp: Variable als Zähler kennzeichnen (Bearbeiten → Zähler), dann werden Überlauf und Zählertausch ausgeglichen."
+                                    : "Verbrauch = Differenz der Zählerstände am Beginn und Ende jedes Zeitraums (Ortszeit). Mit der Maus über einen Balken fahren für Details.";
+  }
+
   const {fmtDur} = DCChart;
 
   function draw(d) {
@@ -94,6 +124,11 @@
     const item = s => ({k: s.k, color: COLOR[s.k], label: s.f + (!split && multiConn ? ` (${s.c})` : "")});
     const groups = split ? SELECTED.map(s => ({title: s.c + " · " + s.f, items: [item(s)]}))
                          : [{title: SELECTED.length === 1 ? SELECTED[0].c + " · " + SELECTED[0].f : "", items: SELECTED.map(item)}];
+    if (d.mode) {
+      groups.forEach(g => g.items.forEach(it => it.unit = (METER[it.k] || {}).unit || ""));
+      PLOTS = DCChart.renderBars($("#hCharts"), {groups, bars: d.bars, period: d.mode});
+      return;
+    }
     PLOTS = DCChart.render($("#hCharts"), {groups, series: d.series, start: d.start, end: d.end,
       onZoom: (a, b) => { ZOOM = [a, b]; refresh(); }, onReset: () => { ZOOM = null; refresh(); }});
   }
@@ -115,8 +150,7 @@
     const pal = DCChart.pal();
     SELECTED = v.items.map((it, i) => { const k = key(it.c, it.f); COLOR[k] = pal[i % pal.length]; return {k, c: it.c, m: it.m, f: it.f}; });
     $("#hSplit").checked = v.split;
-    RANGE = v.range_s; ZOOM = null;
-    $$("#hRanges button").forEach(x => x.classList.toggle("sel", +x.dataset.r === RANGE));
+    RANGE = v.range_s; setMode(v.period || "", true);
     renderVars(); refresh();
   };
   $("#hViewSave").onclick = async () => {
@@ -124,12 +158,13 @@
     const cur = VIEWS.find(x => String(x.id) === $("#hView").value);
     let users = [];
     try { users = (await api("/api/users")).users.filter(u => u.role === "betrachter"); } catch { users = null; }
-    const rangeOpts = [[3600, "1 h"], [21600, "6 h"], [86400, "24 h"], [604800, "7 Tage"], [2592000, "30 Tage"], [31536000, "1 Jahr"]];
+    const rangeOpts = [[3600, "1 h"], [21600, "6 h"], [86400, "24 h"], [604800, "7 Tage"], [2592000, "30 Tage"], [31536000, "1 Jahr"], [157680000, "5 Jahre"]];
     const dlg = $("#dlg"), f = $("#dlgForm");
     f.innerHTML = `<h2 class="full">Als Ansicht speichern</h2>
       <p class="help full">Betrachter sehen genau diese ${SELECTED.length} Variable(n) aus „${esc($("#hTarget").selectedOptions[0]?.text || "")}“ und können nur den Zeitraum ändern und zoomen.</p>
       <label class="full">Name<input name="name" required value="${esc(cur ? cur.name : "")}"></label>
       <label>Standard-Zeitraum<select name="range_s">${rangeOpts.map(([r, t]) => `<option value="${r}"${r === RANGE ? " selected" : ""}>${t}</option>`).join("")}</select></label>
+      <label>Darstellung<select name="period">${DCChart.MODES.map(([m, t]) => `<option value="${m}"${m === MODE ? " selected" : ""}>${t}</option>`).join("")}</select></label>
       <label class="inline"><input type="checkbox" name="split"${$("#hSplit").checked ? " checked" : ""}> Jede Variable eigenes Diagramm</label>
       <label class="inline full"><input type="checkbox" name="shared"${!cur || cur.shared ? " checked" : ""}> Für alle Betrachter freigeben</label>
       ${users && users.length ? `<div class="full sharedUsers"><span class="lbl">Sonst nur für diese Betrachter:</span><div class="row">${users.map(u =>
@@ -143,7 +178,7 @@
       if (e.submitter?.value !== "ok") return;
       e.preventDefault();
       const body = {name: f.name.value, target: +$("#hTarget").value, items: SELECTED.map(s => ({c: s.c, m: s.m, f: s.f})),
-                    range_s: +f.range_s.value, split: f.split.checked, shared: f.shared.checked};
+                    range_s: +f.range_s.value, split: f.split.checked, shared: f.shared.checked, period: f.period.value};
       try {
         let id;
         if (cur && !(f.asnew && f.asnew.checked)) { await api(`/api/views/${cur.id}`, {method: "PUT", body}); id = cur.id; }
@@ -172,6 +207,7 @@
 
   $("#hCsv").onclick = () => {
     if (!LAST) return;
+    if (LAST.mode) return DCChart.csvBars("verbrauch.csv", SELECTED.map(s => ({k: s.k, name: `${s.c}.${s.f}`})), LAST.bars, LAST.mode);
     DCChart.csv("verlauf.csv", ["zeit", ...SELECTED.map(s => `${s.c}.${s.f}`)], SELECTED.map(s => s.k), LAST.series);
   };
 

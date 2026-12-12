@@ -9,6 +9,7 @@ import os
 import re
 import secrets
 import sys
+import time
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -24,13 +25,14 @@ from .plugins import REGISTRY, load_plugins
 from .targets import TARGET_TYPES, targets
 from . import notify
 from . import i18n
+from . import meter as meter_mod
 from . import targets as targets_mod
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("datacollector")
 STATIC = os.path.join(os.path.dirname(__file__), "static")
-VERSION = "0.21.1"
+VERSION = "0.22.0"
 
 
 @asynccontextmanager
@@ -88,7 +90,7 @@ ADMIN_ONLY = [("*", r"/api/users.*"), ("*", r"/api/auth/.*"), ("GET", r"/api/aud
               ("*", r"/api/notify.*"), ("PUT", r"/api/buffer"), ("GET", r"/api/export"), ("POST", r"/api/import"),
               ("*", r"/api/web-access"), ("*", r"/api/update.*")]
 # Aufrufe, die nur lesen, obwohl sie POST sind (nicht ins Änderungsprotokoll)
-READ_POSTS = [r"/api/history", r"/api/views/\d+/history", r"/api/connections/\d+/test", r"/api/connections/\d+/browse",
+READ_POSTS = [r"/api/history", r"/api/history/consumption", r"/api/views/\d+/history", r"/api/connections/\d+/test", r"/api/connections/\d+/browse",
               r"/api/targets/test", r"/api/notify/test", r"/api/auth/ldap/test", r"/api/login", r"/api/logout",
               r"/api/connections/\d+/ets-import"]
 
@@ -142,6 +144,7 @@ AUDIT_TEXT = [
     (r"/api/connections", "Verbindung angelegt"), (r"/api/connections/bulk-update", "Verbindungen gemeinsam geändert"),
     (r"/api/connections/\d+", "Verbindung geändert/gelöscht"), (r"/api/connections/\d+/(start|stop)", "Verbindung gestartet/gestoppt"),
     (r"/api/connections/\d+/variables.*", "Variablen geändert"), (r"/api/variables/\d+", "Variable geändert/gelöscht"),
+    (r"/api/variables/\d+/meter-reset", "Zähler-Bereinigung neu begonnen"),
     (r"/api/targets.*", "Datenbank geändert"), (r"/api/notify.*", "Benachrichtigung geändert"),
     (r"/api/buffer", "Puffer geändert"), (r"/api/import", "Konfiguration eingespielt"),
     (r"/api/users.*", "Benutzer geändert"), (r"/api/auth/.*", "Domänen-Anmeldung geändert"),
@@ -578,6 +581,16 @@ class TargetIn(BaseModel):
     params: dict[str, Any] = {}
 
 
+class MeterIn(BaseModel):
+    """Zähler-Einstellungen einer Variable (leere Art = kein Zähler)."""
+    kind: str = PField("", pattern=r"^(|strom_bezug|strom_einspeisung|wasser|gas|waerme|sonstige)$")
+    unit: str = PField("", max_length=12, pattern=r"^[^<>&\"']*$")
+    rollover: float = PField(0, ge=0, le=1e18)          # Überlauf bei (0 = keiner)
+    max_per_h: float = PField(0, ge=0, le=1e12)         # max. plausibler Verbrauch je Stunde (0 = keine Prüfung)
+    ignore_zero: bool = True
+    stichtag: str = PField("01-01", pattern=r"^(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$")
+
+
 class VariableIn(BaseModel):
     name: str
     enabled: bool = True
@@ -587,6 +600,7 @@ class VariableIn(BaseModel):
     offset: float = 0
     params: dict[str, Any] = {}
     write: dict[str, Any] = {}   # leer = wie Verbindung
+    meter: MeterIn = MeterIn()
 
 
 SECRET = secretutil.SECRET
@@ -827,10 +841,27 @@ def update_var(vid: int, v: VariableIn, request: Request):
         data = v.model_dump()
         if "write" not in v.model_fields_set:
             data.pop("write")  # ältere Oberflächen/Skripte: Schreibmodus nicht überschreiben
+        if "meter" not in v.model_fields_set:
+            data.pop("meter")
         store.update_variable(vid, data)
     except Exception as e:
         raise HTTPException(400, str(e))
     manager.restart_if_running(old["connection_id"])
+    return {"ok": True}
+
+
+@app.post("/api/variables/{vid}/meter-reset")
+def meter_reset(vid: int, request: Request):
+    """Bereinigung des Zählers neu beginnen: nächster Wert gilt wieder 1:1 (z. B. nach falscher Erkennung)."""
+    v = store.get_variable(vid)
+    if not v:
+        raise HTTPException(404)
+    _sql_guard(request, _conn_or_404(v["connection_id"])["type"])
+    manager.stop(v["connection_id"]) if v["connection_id"] in manager.workers else None
+    was = v["connection_id"]
+    meter_mod.reset(vid)
+    if store.get_connection(was) and store.get_connection(was).get("enabled"):
+        manager.start(was)
     return {"ok": True}
 
 
@@ -1102,7 +1133,9 @@ def history_series():
     for c in store.list_connections():
         out.append({"connection": c["name"], "measurement": c.get("measurement") or c["name"],
                     "targets": c.get("targets") or [],
-                    "variables": [{"name": v["name"], "measurement": v.get("measurement") or c.get("measurement") or c["name"]}
+                    "variables": [{"name": v["name"], "measurement": v.get("measurement") or c.get("measurement") or c["name"],
+                                   **({"meter": {k: v["meter"].get(k) for k in ("kind", "unit", "stichtag")}}
+                                      if meter_mod.active(v.get("meter")) else {})}
                                   for v in store.list_variables(c["id"])]})
     return {"connections": out,
             "targets": [{"id": t["id"], "name": t["name"], "type": t["type"]} for t in store.list_targets()
@@ -1117,6 +1150,51 @@ class HistoryQuery(BaseModel):
     start: float          # Unix-Sekunden
     end: float
     points: int = PField(800, ge=50, le=5000)
+
+
+def _meter_cfg(connection, field):
+    c = next((x for x in store.list_connections() if x["name"] == connection), None)
+    v = next((x for x in store.list_variables(c["id"]) if x["name"] == field), None) if c else None
+    return (v or {}).get("meter") or {}
+
+
+async def _consumption(target_id, connection, measurement, fields, start, end, period):
+    """Verbrauch je Zeitraum aus dem (bereinigten) Zählerstand: {feld: [[von, bis, verbrauch, stand_von, stand_bis]]}"""
+    t = store.get_target(target_id)
+    if not t:
+        raise HTTPException(404, "Datenbank nicht gefunden")
+    if period not in meter_mod.PERIODS:
+        raise HTTPException(400, "Unbekannter Zeitraum")
+    cfgs = {f: _meter_cfg(connection, f) for f in fields}
+    bnds = {f: meter_mod.bounds(start, end, period, cfgs[f]) for f in fields}
+    if any(len(b) > 2000 for b in bnds.values()):
+        raise HTTPException(400, "Zu viele Balken – größeren Zeitraum je Balken wählen")
+    q0 = min(b[0] for b in bnds.values()) - (7 * 86400 if period != "stunde" else 86400)   # Stand davor
+    q1 = max(b[-1] for b in bnds.values())
+    bucket = meter_mod.bucket_for(period, q0, q1)
+    tgt = TARGET_TYPES[t["type"]](t["params"])
+    try:
+        data = await run_in_threadpool(tgt.history, measurement, connection, fields, q0, min(q1, time.time() + 60), bucket, "max")
+    except Exception as e:
+        raise HTTPException(400, f"{type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}"[:500])
+    finally:
+        tgt.close()
+    return {f: meter_mod.consumption(data.get(f, []), bnds[f]) for f in fields}
+
+
+class ConsumptionQuery(BaseModel):
+    target: int
+    connection: str
+    measurement: str
+    fields: list[str] = PField(max_length=8)
+    start: float
+    end: float
+    period: str = "tag"
+
+
+@app.post("/api/history/consumption")
+async def history_consumption(q: ConsumptionQuery):
+    return {"bars": await _consumption(q.target, q.connection, q.measurement, q.fields, q.start, q.end, q.period)}
 
 
 async def _history(target_id, connection, measurement, fields, start, end, points):
@@ -1157,6 +1235,7 @@ class ViewIn(BaseModel):
     range_s: int = PField(86400, ge=60, le=10 * 366 * 86400)
     split: bool = True
     shared: bool = True
+    period: str = PField("", pattern=r"^(|stunde|tag|woche|monat|jahr)$")   # leer = Verlauf, sonst Verbrauch je Zeitraum
 
 
 @app.get("/api/views")
@@ -1199,6 +1278,11 @@ def views_delete(vid: int):
     return {"ok": True}
 
 
+def _meter_pub(connection, field):
+    m = _meter_cfg(connection, field)
+    return {k: m.get(k) for k in ("kind", "unit")} if meter_mod.active(m) else {}
+
+
 class ViewRange(BaseModel):
     start: float
     end: float
@@ -1213,6 +1297,13 @@ async def views_history(vid: int, r: ViewRange, request: Request):
     groups = {}
     for i, it in enumerate(v["items"]):
         groups.setdefault((it["c"], it["m"]), []).append((i, it["f"]))
+    if v.get("period"):
+        bars = {}
+        for (c, m), lst in groups.items():
+            data = await _consumption(v["target"], c, m, [f for _, f in lst], r.start, r.end, v["period"])
+            for i, f in lst:
+                bars[str(i)] = data.get(f, [])
+        return {"bars": bars, "meters": {str(i): _meter_pub(it["c"], it["f"]) for i, it in enumerate(v["items"])}}
     out, bucket = {}, 1
     for (c, m), lst in groups.items():
         data, bucket = await _history(v["target"], c, m, [f for _, f in lst], r.start, r.end, r.points)

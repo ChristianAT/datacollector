@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 import time
 
+from .. import meter
 from .base import ConnectionPlugin, Field
 
 SML, D0 = "SML (binär)", "D0 / IEC 62056-21 (Text)"
@@ -191,7 +192,11 @@ class SmlD0Plugin(ConnectionPlugin):
         items = []
         for code, (val, unit) in sorted(self._telegram().items()):
             name = NAMES.get(short(code), "")
-            items.append({"name": (name or code).lower().replace(" ", "_").replace("-", "_").replace(":", "_"),
-                          "label": f"{code}  {name}".strip(), "info": f"{val} {unit}".strip()[:40],
-                          "params": {"obis": code, "datatype": "zahl" if isinstance(val, (int, float)) else "text"}})
+            it = {"name": (name or code).lower().replace(" ", "_").replace("-", "_").replace(":", "_"),
+                  "label": f"{code}  {name}".strip(), "info": f"{val} {unit}".strip()[:40],
+                  "params": {"obis": code, "datatype": "zahl" if isinstance(val, (int, float)) else "text"}}
+            m = meter.obis_preset(code, unit) if isinstance(val, (int, float)) else None
+            if m:
+                it["meter"] = m       # Zählerstand: gleich als Zähler vorbelegen
+            items.append(it)
         return items

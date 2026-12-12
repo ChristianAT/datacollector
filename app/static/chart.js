@@ -139,5 +139,97 @@ window.DCChart = (() => {
     a.href = URL.createObjectURL(blob); a.download = filename; a.click();
   }
 
-  return {PAL_LIGHT, PAL_DARK, dark, pal, fmtDur, fmtNum, align, render, csv, gapSelect};
+
+  // ---------- Verbrauch je Zeitraum (Zähler) als Balken ----------
+  // bars: {k: [[von_s, bis_s, verbrauch, stand_von, stand_bis], ...]}
+  function periodLabel(a, period, long) {
+    const d = new Date(a * 1000), L = DCI18N.locale();
+    if (period === "stunde") return (long ? d.toLocaleDateString(L, {day: "2-digit", month: "2-digit"}) + " " : "") + d.toLocaleTimeString(L, {hour: "2-digit", minute: "2-digit"});
+    if (period === "tag") return d.toLocaleDateString(L, long ? {weekday: "short", day: "2-digit", month: "2-digit", year: "numeric"} : {day: "2-digit", month: "2-digit"});
+    if (period === "woche") return d.toLocaleDateString(L, {day: "2-digit", month: "2-digit", ...(long ? {year: "numeric"} : {})});
+    if (period === "monat") return d.toLocaleDateString(L, {month: long ? "long" : "short", year: "numeric"});
+    return d.getMonth() === 0 && d.getDate() === 1 ? String(d.getFullYear())
+      : d.toLocaleDateString(L, {day: "2-digit", month: "2-digit", year: "numeric"});
+  }
+
+  function renderBars(box, o) {
+    box.innerHTML = "";
+    const plots = [];
+    const width = Math.max(300, box.clientWidth - 30);
+    const ink = css("--muted") || "#666", grid = css("--line") || "#e3e6ea";
+    o.groups.forEach(g => {
+      const card = document.createElement("div");
+      card.className = "card chart-card";
+      if (g.title) card.innerHTML = `<h3>${escH(g.title)}</h3>`;
+      box.append(card);
+      const first = o.bars[g.items[0].k] || [];
+      if (!first.length || g.items.every(s => (o.bars[s.k] || []).every(b => b[2] == null))) {
+        card.insertAdjacentHTML("beforeend", `<p class="muted">Keine Daten im gewählten Zeitraum.</p>`); return;
+      }
+      const xs = first.map(b => (b[0] + b[1]) / 2);
+      const cols = g.items.map(s => { const m = new Map((o.bars[s.k] || []).map(b => [b[0], b[2]])); return first.map(b => m.get(b[0]) ?? null); });
+      const n = g.items.length, two = n === 2;
+      const unit = s => s.unit ? " " + s.unit : "";
+      const minGap = 70;
+      const opts = {
+        width, height: o.groups.length > 1 ? 240 : 380,
+        cursor: {drag: {x: false, y: false}, points: {show: false}},
+        legend: {show: n > 1, live: false},
+        scales: {x: {time: true, range: () => [first[0][0], first[first.length - 1][1]]}, y: {range: (u, mn, mx) => [0, mx > 0 ? mx * 1.08 : 1]}},
+        axes: [
+          {stroke: ink, grid: {show: false}, ticks: {stroke: grid}, size: 48,
+           splits: u => { const px = u.bbox.width / devicePixelRatio / xs.length, step = Math.max(1, Math.ceil(minGap / Math.max(px, 1)));
+             return xs.filter((_, i) => i % step === 0); },
+           values: (u, vals) => vals.map(v => { const i = xs.indexOf(v); return i < 0 ? "" : periodLabel(first[i][0], o.period, false); })},
+          {stroke: ink, grid: {stroke: grid, width: 1}, ticks: {stroke: grid}, size: 64, values: (u, vals) => vals.map(fmtNum)},
+        ],
+        series: [{}, ...g.items.map((s, j) => ({label: s.label, fill: s.color, stroke: s.color, width: 0,
+          paths: uPlot.paths.bars({size: [two ? 0.42 : 0.84 / n, 80], align: two ? (j === 0 ? -1 : 1) : 0, gap: 1}),
+          points: {show: false}, value: (u, v) => v == null ? "–" : fmtNum(v) + unit(s)}))],
+        plugins: [{hooks: {
+          init: u => { const tt = u._tt = document.createElement("div"); tt.className = "h-tt"; tt.style.display = "none"; u.over.append(tt);
+            u.over.addEventListener("mouseleave", () => tt.style.display = "none"); },
+          setCursor: u => {
+            const tt = u._tt, l = u.cursor.left;
+            if (l == null || l < 0) { tt.style.display = "none"; return; }
+            const x = u.posToVal(l, "x"), i = first.findIndex(b => x >= b[0] && x < b[1]);
+            if (i < 0) { tt.style.display = "none"; return; }
+            let rows = "";
+            g.items.forEach((s, j) => { const b = (o.bars[s.k] || [])[i];
+              rows += `<div class="r"><span class="sw" style="background:${s.color}"></span><span class="n">${escH(s.label)}</span><b>${cols[j][i] == null ? "–" : fmtNum(cols[j][i]) + escH(unit(s))}</b></div>`
+                + (b && b[3] != null && b[4] != null ? `<div class="r muted"><span class="n">${fmtNum(b[3])} → ${fmtNum(b[4])}</span></div>` : ""); });
+            tt.innerHTML = `<div class="t">${escH(periodLabel(first[i][0], o.period, true))}</div>` + rows;
+            tt.style.display = "";
+            const w = tt.offsetWidth, W = u.over.clientWidth;
+            tt.style.transform = `translate(${l + 14 + w > W ? l - w - 14 : l + 14}px,${Math.max(0, u.cursor.top - tt.offsetHeight / 2)}px)`;
+          }}}],
+      };
+      plots.push(new uPlot(opts, [xs, ...cols], card));
+      // Tabelle: Verbrauch und Zählerstand am Beginn/Ende jedes Zeitraums (Ablesung zum Stichtag)
+      const rowsHtml = first.map((b, i) => `<tr><td>${escH(periodLabel(b[0], o.period, true))}</td>${g.items.map((s, j) => { const x = (o.bars[s.k] || [])[i] || [];
+        return `<td><b>${x[2] == null ? "–" : fmtNum(x[2])}</b></td><td class="muted">${x[3] == null ? "–" : fmtNum(x[3])}</td><td class="muted">${x[4] == null ? "–" : fmtNum(x[4])}</td>`; }).join("")}</tr>`).reverse().join("");
+      const sums = cols.map(c => c.reduce((a, v) => a + (v || 0), 0));
+      card.insertAdjacentHTML("beforeend", `<details><summary class="help">Tabelle: Verbrauch und Zählerstände</summary><div class="tablewrap"><table class="bar-tab">
+        <thead><tr><th>Zeitraum</th>${g.items.map(s => `<th>${escH(s.label)}${escH(unit(s))}</th><th>Stand Beginn</th><th>Stand Ende</th>`).join("")}</tr></thead>
+        <tbody><tr><td><b>Summe</b></td>${sums.map(x => `<td><b>${fmtNum(x)}</b></td><td></td><td></td>`).join("")}</tr>${rowsHtml}</tbody></table></div></details>`);
+    });
+    return plots;
+  }
+
+  function csvBars(filename, items, bars, period) {
+    const head = ["von", "bis", ...items.flatMap(s => [`${s.name} verbrauch`, `${s.name} stand_von`, `${s.name} stand_bis`])];
+    const first = bars[items[0].k] || [];
+    const rows = first.map((b, i) => [new Date(b[0] * 1000).toISOString(), new Date(b[1] * 1000).toISOString(),
+      ...items.flatMap(s => { const x = (bars[s.k] || [])[i] || []; return [x[2] ?? "", x[3] ?? "", x[4] ?? ""]; })].join(";"));
+    const blob = new Blob(["\ufeff" + head.join(";") + "\n" + rows.join("\n")], {type: "text/csv"});
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob); a.download = filename; a.click();
+  }
+
+  // Auswahl Verlauf/Verbrauch: value "" = Kurve, sonst Zeitraum je Balken
+  const MODES = [["", "Verlauf (Kurve)"], ["stunde", "Verbrauch je Stunde"], ["tag", "Verbrauch je Tag"], ["woche", "Verbrauch je Woche"],
+                 ["monat", "Verbrauch je Monat"], ["jahr", "Verbrauch je Jahr"]];
+  const MODE_RANGE = {stunde: 86400, tag: 2592000, woche: 31536000, monat: 31536000, jahr: 157680000};
+
+  return {PAL_LIGHT, PAL_DARK, dark, pal, fmtDur, fmtNum, align, render, renderBars, csv, csvBars, gapSelect, MODES, MODE_RANGE};
 })();

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from urllib.parse import quote, urljoin
 
+from .. import meter
 from .base import ConnectionPlugin, Field
 from ._http import extract, get_json, leaves_items, session
 
@@ -379,7 +380,12 @@ class TasmotaMeterPlugin(TasmotaPlugin):
         return out
 
     def browse(self):
-        return leaves_items(self._sensors(), lambda p: {"json_path": p, "datatype": "zahl"})
+        items = leaves_items(self._sensors(), lambda p: {"json_path": p, "datatype": "zahl"})
+        for it in items:
+            m = meter.name_preset(it["params"]["json_path"])
+            if m:
+                it["meter"] = m
+        return items
 
 
 # ---------------------------------------------------------- AI-on-the-Edge
@@ -439,9 +445,12 @@ class AiOnTheEdgePlugin(_HttpBase):
                 continue
             for f, label in self.FIELDS.items():
                 if f in entry:
-                    items.append({"name": f"{num}_{f}" if num != "main" else ("zaehlerstand" if f == "value" else f),
-                                  "label": f"{num}: {label}", "info": str(entry.get(f))[:40],
-                                  "params": {"number": num, "field": f}})
+                    it = {"name": f"{num}_{f}" if num != "main" else ("zaehlerstand" if f == "value" else f),
+                          "label": f"{num}: {label}", "info": str(entry.get(f))[:40],
+                          "params": {"number": num, "field": f}}
+                    if f == "value":   # Zählerstand: als Wasserzähler vorbelegen (Art/Einheit im Dialog änderbar)
+                        it["meter"] = meter.preset("wasser", "m³")
+                    items.append(it)
         return items
 
 

@@ -468,12 +468,12 @@ def get_view(vid):
 
 def save_view(data, vid=None):
     vals = (data["name"].strip(), data.get("target"), json.dumps(data.get("items", [])), int(data.get("range_s", 86400)),
-            int(bool(data.get("split", True))), int(bool(data.get("shared", True))))
+            int(bool(data.get("split", True))), int(bool(data.get("shared", True))), data.get("period") or "")
     with store._lock:
         if vid:
-            store.db().execute("UPDATE views SET name=?,target=?,items=?,range_s=?,split=?,shared=? WHERE id=?", (*vals, vid))
+            store.db().execute("UPDATE views SET name=?,target=?,items=?,range_s=?,split=?,shared=?,period=? WHERE id=?", (*vals, vid))
         else:
-            vid = store.db().execute("INSERT INTO views(name,target,items,range_s,split,shared) VALUES(?,?,?,?,?,?)", vals).lastrowid
+            vid = store.db().execute("INSERT INTO views(name,target,items,range_s,split,shared,period) VALUES(?,?,?,?,?,?,?)", vals).lastrowid
         store.db().commit()
     return vid
 

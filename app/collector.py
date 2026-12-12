@@ -6,7 +6,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from . import store
+from . import meter, store
 from .targets import targets
 from .plugins import REGISTRY
 
@@ -149,16 +149,37 @@ class Worker:
                     conn_errs.append(val)
                 self.values[v["id"]] = {"value": None, "error": str(val), "ts": now}
                 continue
+            raw = val
             val = _apply_scale(val, v)
-            self.values[v["id"]] = {"value": val if isinstance(val, (int, float, bool, str)) else str(val),
-                                    "error": None, "ts": now}
+            entry = {"value": val if isinstance(val, (int, float, bool, str)) else str(val), "error": None, "ts": now}
+            if meter.active(v.get("meter")) and isinstance(val, (int, float)) and not isinstance(val, bool):
+                clean, event = meter.process(v["id"], v["meter"], val, now)
+                if event:
+                    entry["event"] = event
+                    lvl = logging.INFO if clean is not None else logging.DEBUG
+                    log.log(lvl, "[%s] %s: %s (Zähler %s)", self.conn["name"], v["name"], event, val)
+                if clean is None:      # verworfen: anzeigen, aber nicht schreiben
+                    entry["raw"] = val
+                    self.values[v["id"]] = entry
+                    continue
+                if clean != val:
+                    entry["raw"] = val
+                val = entry["value"] = clean
+            self.values[v["id"]] = entry
             if not self._should_write(v, val, now):
+                continue
+            if isinstance(raw, (dict, list, tuple)):
+                # Structs/Arrays: jedes Einzelfeld skalieren
+                fields = {f: _to_field_value(_apply_scale(fv, v)) for f, fv in flatten(v["name"], raw) if fv is not None}
+            else:
+                # Einzelwert ist schon skaliert (früher hier versehentlich ein zweites Mal)
+                fields = {v["name"]: _to_field_value(val)} if val is not None else {}
+            if not fields:
                 continue
             records.append({
                 "measurement": v.get("measurement") or conn_meas,
                 "tags": {k: str(tv) for k, tv in {**conn_tags, **(v.get("tags") or {})}.items()},
-                "fields": {fname: _to_field_value(_apply_scale(fval, v)) for fname, fval in flatten(v["name"], val)
-                           if fval is not None},
+                "fields": fields,
                 "ts_ms": ts,
             })
         if records:
@@ -239,6 +260,7 @@ class Manager:
         with self.lock:
             for cid in list(self.workers):
                 self._stop_locked(cid)
+        meter.flush()
 
     def status(self):
         out = {}

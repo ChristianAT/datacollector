@@ -22,10 +22,13 @@ Datencollector is a lightweight, plugin-based data logger with a web UI. Add a c
 - **Never lose data** – per-database write threads with a disk buffer (up to 3 GB) while a database is down, *write on change only* with dead band and heartbeat.
 - **Browse instead of typing addresses** – *Search variables* reads the PLC symbol table, the Modbus template, the MQTT topics, the KNX group addresses …
 - **Built-in history viewer** – charts straight from the database with zoom, tooltips and CSV export, plus **saved views** for read-only users at `/ansicht`.
+- **Utility meters** – electricity (import/export), water, gas and heat: consumption per hour/day/week/month/year as bars, readings table with a configurable reading date, automatic handling of counter overflow, meter replacement, zero readings and outliers.
 - **Users and roles** – Admin / Editor / Viewer, local accounts or Active Directory/LDAP with group mapping, audit log.
 - **Notifications** – e-mail, Pushover, Telegram, ntfy, Gotify, Discord or any Apprise URL when a connection or database fails.
 - **8 languages** – Deutsch, English, Français, Italiano, Español, Nederlands, Polski, Čeština; per user, defaults to the browser language. [Contributions welcome](#languages).
 - **Secure by default** – login always required, CSRF protection, HTTPS option, secrets never shown or exported, container runs as non-root.
+
+![Consumption per day](docs/img/consumption.png)
 
 | History | Read-only viewer page |
 |---|---|

@@ -77,8 +77,8 @@ class Target:
     supports_history = False
 
     def history(self, measurement: str, connection: str, fields: list[str], start: float, end: float,
-                bucket_s: int) -> dict[str, list[list]]:
-        """-> {feld: [[ts_ms, mittelwert], ...]}"""
+                bucket_s: int, agg: str = "mean") -> dict[str, list[list]]:
+        """-> {feld: [[ts_ms, mittelwert], ...]}; agg="max" = höchster Wert je Raster (Zählerstände)"""
         raise NotImplementedError
 
     @classmethod
@@ -130,7 +130,9 @@ class InfluxTarget(Target):
 
     supports_history = True
 
-    def history(self, measurement, connection, fields, start, end, bucket_s):
+    def history(self, measurement, connection, fields, start, end, bucket_s, agg="mean"):
+        fn = "max" if agg == "max" else "mean"
+
         def fs(x):
             return '"' + str(x).replace("\\", "\\\\").replace('"', '\\"') + '"'
         flt = " or ".join(f"r._field == {fs(f)}" for f in fields)
@@ -141,7 +143,7 @@ from(bucket: {fs(self.params['bucket'].strip())})
   |> filter(fn: (r) => {flt})
   |> filter(fn: (r) => types.isType(v: r._value, type: "float") or types.isType(v: r._value, type: "int") or types.isType(v: r._value, type: "bool"))
   |> map(fn: (r) => ({{r with _value: float(v: r._value)}}))
-  |> aggregateWindow(every: {max(1, int(bucket_s))}s, fn: mean, createEmpty: false)
+  |> aggregateWindow(every: {max(1, int(bucket_s))}s, fn: {fn}, createEmpty: false, timeSrc: "_start")
   |> keep(columns: ["_time", "_field", "_value"])"""
         q = 'import "types"\n' + q
         out = {f: [] for f in fields}
@@ -474,7 +476,8 @@ class SqlTarget(Target):
     def _hist_params(self, start, end):
         return (self._ts(start * 1000), self._ts(end * 1000))
 
-    def history(self, measurement, connection, fields, start, end, bucket_s):
+    def history(self, measurement, connection, fields, start, end, bucket_s, agg="mean"):
+        fn = "MAX" if agg == "max" else "AVG"
         b = max(1, int(bucket_s))
         ph = self.paramstyle
         bucket = f"FLOOR({self.epoch_sql} / {b}) * {b}"
@@ -487,7 +490,7 @@ class SqlTarget(Target):
             self._prepare_session(cur)
             if not self.wide:
                 fl = ",".join([ph] * len(fields))
-                cur.execute(f"SELECT feld, {bucket} AS t, AVG(wert_num) FROM {self.q(t)} "
+                cur.execute(f"SELECT feld, {bucket} AS t, {fn}(wert_num) FROM {self.q(t)} "
                             f"WHERE verbindung = {ph} AND feld IN ({fl}) AND zeit >= {ph} AND zeit <= {ph} AND wert_num IS NOT NULL "
                             f"GROUP BY feld, {bucket} ORDER BY 2", (connection, *fields, t0, t1))
                 for feld, ts, avg in cur.fetchall():
@@ -499,7 +502,7 @@ class SqlTarget(Target):
                     if not cn:
                         continue
                     try:
-                        cur.execute(f"SELECT {bucket} AS t, AVG({self.q(cn)}) FROM {self.q(t)} "
+                        cur.execute(f"SELECT {bucket} AS t, {fn}({self.q(cn)}) FROM {self.q(t)} "
                                     f"WHERE verbindung = {ph} AND zeit >= {ph} AND zeit <= {ph} AND {self.q(cn)} IS NOT NULL "
                                     f"GROUP BY {bucket} ORDER BY 1", (connection, t0, t1))
                         out[f] = [[int(float(ts)) * 1000, float(avg)] for ts, avg in cur.fetchall()]

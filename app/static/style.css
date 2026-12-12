@@ -70,3 +70,11 @@ tr.rowerr td{background:#ec464714}
 .i18n-wait body{visibility:hidden}
 .langSel{width:auto;padding:3px 6px;font-size:13px}
 .loginlang{display:flex;justify-content:flex-end;margin:-8px -8px 4px 0}
+.meterBox{border:1px solid var(--line);border-radius:8px;padding:6px 12px;margin:8px 0}
+.meterBox summary{cursor:pointer;font-weight:600;padding:4px 0}
+.hmode{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.hmode select{width:auto}
+.bar-tab{width:100%;border-collapse:collapse;font-size:13px;margin-top:8px}
+.bar-tab th,.bar-tab td{padding:3px 8px;border-bottom:1px solid var(--line);text-align:right}
+.bar-tab th:first-child,.bar-tab td:first-child{text-align:left}
+.tablewrap{overflow-x:auto;max-height:420px;overflow-y:auto}

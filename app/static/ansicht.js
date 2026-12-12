@@ -36,7 +36,7 @@ async function init() {
 }
 
 function renderList() {
-  $("#viewList").innerHTML = VIEWS.map(v => `<li data-id="${v.id}" class="${CUR && CUR.id === v.id ? "sel" : ""}"><span><span translate="no">${esc(v.name)}</span><br><small>${v.items.length} Variable(n)</small></span></li>`).join("");
+  $("#viewList").innerHTML = VIEWS.map(v => `<li data-id="${v.id}" class="${CUR && CUR.id === v.id ? "sel" : ""}"><span><span translate="no">${esc(v.name)}</span><br><small>${v.items.length} Variable(n)</small>${v.period ? `<br><small>${esc((DCChart.MODES.find(m => m[0] === v.period) || [, ""])[1])}</small>` : ""}</span></li>`).join("");
   $$("#viewList li").forEach(li => li.onclick = () => select(VIEWS.find(v => v.id === +li.dataset.id)));
 }
 
@@ -45,6 +45,7 @@ function select(v) {
   history.replaceState(null, "", "#" + v.id);
   document.title = v.name + " – Datencollector";
   markRange();
+  $("#hGap").classList.toggle("hidden", !!v.period);
   renderList();
   refresh();
 }
@@ -74,6 +75,12 @@ async function refresh() {
   try {
     r = await api(`/api/views/${CUR.id}/history`, {method: "POST", body: {start, end, points: Math.min(2000, Math.round(width / 1.5))}});
   } catch (e) { $("#hInfo").textContent = "Fehler: " + e.message; return; }
+  if (r.bars) {
+    LAST = {bars: r.bars, meters: r.meters || {}, start, end, mode: CUR.period};
+    draw();
+    $("#hInfo").textContent = "Verbrauch = Differenz der Zählerstände am Beginn und Ende jedes Zeitraums (Ortszeit). Mit der Maus über einen Balken fahren für Details.";
+    return;
+  }
   LAST = {series: r.series, start, end};
   draw();
   const n = Object.values(r.series).reduce((a, p) => a + p.length, 0);
@@ -86,6 +93,11 @@ function draw() {
   const multiConn = new Set(its.map(x => x.c)).size > 1;
   const groups = CUR.split ? its.map(s => ({title: s.c + " · " + s.label, items: [s]}))
                            : [{title: CUR.name, items: its.map(s => ({...s, label: s.label + (multiConn ? ` (${s.c})` : "")}))}];
+  if (LAST.mode) {
+    groups.forEach(g => g.items.forEach(it => it.unit = (LAST.meters[it.k] || {}).unit || ""));
+    PLOTS = DCChart.renderBars($("#hCharts"), {groups, bars: LAST.bars, period: LAST.mode});
+    return;
+  }
   PLOTS = DCChart.render($("#hCharts"), {groups, series: LAST.series, start: LAST.start, end: LAST.end,
     onZoom: (a, b) => { ZOOM = [a, b]; markRange(); refresh(); }, onReset: () => { ZOOM = null; markRange(); refresh(); }});
 }
@@ -94,6 +106,7 @@ DCChart.gapSelect($("#hGap"), () => LAST && draw());
 $("#hCsv").onclick = () => {
   if (!LAST) return;
   const its = items();
+  if (LAST.mode) return DCChart.csvBars((CUR.name || "verbrauch").replace(/[^\w\-äöüÄÖÜß ]/g, "_") + ".csv", its.map(s => ({k: s.k, name: `${s.c}.${s.label}`})), LAST.bars, LAST.mode);
   DCChart.csv((CUR.name || "verlauf").replace(/[^\w\-äöüÄÖÜß ]/g, "_") + ".csv", ["zeit", ...its.map(s => `${s.c}.${s.label}`)], its.map(s => s.k), LAST.series);
 };
 

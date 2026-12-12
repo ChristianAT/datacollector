@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS variables (
     scale REAL NOT NULL DEFAULT 1,
     offset REAL NOT NULL DEFAULT 0,
     params TEXT NOT NULL DEFAULT '{}',
+    meter TEXT NOT NULL DEFAULT '{}',
     UNIQUE(connection_id, name)
 );
 CREATE TABLE IF NOT EXISTS users (
@@ -59,7 +60,8 @@ CREATE TABLE IF NOT EXISTS views (
     items TEXT NOT NULL DEFAULT '[]',
     range_s INTEGER NOT NULL DEFAULT 86400,
     split INTEGER NOT NULL DEFAULT 1,
-    shared INTEGER NOT NULL DEFAULT 1
+    shared INTEGER NOT NULL DEFAULT 1,
+    period TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS sessions (
     token TEXT PRIMARY KEY,
@@ -102,6 +104,11 @@ def db():
                 _db.execute("ALTER TABLE connections ADD COLUMN write TEXT NOT NULL DEFAULT '{}'")
             if "write" not in [r["name"] for r in _db.execute("PRAGMA table_info(variables)")]:
                 _db.execute("ALTER TABLE variables ADD COLUMN write TEXT NOT NULL DEFAULT '{}'")
+            vcols = [r["name"] for r in _db.execute("PRAGMA table_info(variables)")]
+            if "meter" not in vcols:  # Zähler-Einstellungen, seit v0.22
+                _db.execute("ALTER TABLE variables ADD COLUMN meter TEXT NOT NULL DEFAULT '{}'")
+            if "period" not in [r["name"] for r in _db.execute("PRAGMA table_info(views)")]:  # Verbrauchsansicht, seit v0.22
+                _db.execute("ALTER TABLE views ADD COLUMN period TEXT NOT NULL DEFAULT ''")
             if "lang" not in [r["name"] for r in _db.execute("PRAGMA table_info(users)")]:  # Sprache, seit v0.21
                 _db.execute("ALTER TABLE users ADD COLUMN lang TEXT NOT NULL DEFAULT ''")
             _db.commit()
@@ -123,7 +130,7 @@ def _migrate_influx(c):
     c.commit()
 
 
-def _row(r, json_cols=("params", "tags", "targets", "write")):
+def _row(r, json_cols=("params", "tags", "targets", "write", "meter")):
     d = dict(r)
     for k in json_cols:
         if k in d:
@@ -150,7 +157,7 @@ def set_setting(key, value):
 # ---------- connections ----------
 CONN_COLS = ("name", "type", "enabled", "interval_s", "measurement", "tags", "params", "targets", "write")
 TARGET_COLS = ("name", "type", "enabled", "params")
-VAR_COLS = ("name", "enabled", "measurement", "tags", "scale", "offset", "params", "write")
+VAR_COLS = ("name", "enabled", "measurement", "tags", "scale", "offset", "params", "write", "meter")
 
 
 def _prep(data, cols):
@@ -160,7 +167,7 @@ def _prep(data, cols):
             v = data[k]
             if k == "targets":
                 v = json.dumps([int(x) for x in (v or [])])
-            elif k in ("params", "tags", "write"):
+            elif k in ("params", "tags", "write", "meter"):
                 v = json.dumps(v or {})
             elif k == "enabled":
                 v = 1 if v else 0

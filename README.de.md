@@ -141,7 +141,23 @@ Standardmäßig wird jeder gelesene Wert geschrieben (jede Abfrage). In den Verb
 
 ## Verlauf (Datenbank-Viewer)
 
-Reiter **Verlauf**: Datenbank wählen, links bis zu 8 Variablen anhaken, Zeitraum wählen (1 h … 1 Jahr). Die Werte werden direkt aus InfluxDB, MSSQL, MariaDB oder PostgreSQL gelesen und auf ca. 1 Punkt pro Bildschirmpixel gemittelt, damit auch ein Jahr flott lädt. Im Diagramm Bereich aufziehen = Zoom, Doppelklick = zurück; beim Überfahren der Kurve zeigt ein Feld neben dem Mauszeiger Zeit und Wert (zusätzlich in der Legende); *CSV* exportiert die angezeigten Daten. Zeiten ohne Wert (z. B. bei *Schreiben nur bei Änderung*) werden überbrückt, die Linie läuft durch und das Feld am Mauszeiger zeigt den zuletzt gültigen Wert. Wer Ausfälle sehen will, wählt *Lücke ab 15 min / 1 h / 6 h zeigen*: dann wird die Linie bei längeren Pausen unterbrochen (einzelne Werte dazwischen erscheinen als Punkt). Die Einstellung gilt auch auf der Betrachter-Seite und wird im Browser gemerkt. Standardmäßig bekommt jede Variable ein eigenes Diagramm (unterschiedliche Einheiten), abschaltbar.
+Reiter **Verlauf**: Datenbank wählen, links bis zu 8 Variablen anhaken, Zeitraum wählen (1 h … 5 Jahre). Die Werte werden direkt aus InfluxDB, MSSQL, MariaDB oder PostgreSQL gelesen und auf ca. 1 Punkt pro Bildschirmpixel gemittelt, damit auch ein Jahr flott lädt. Im Diagramm Bereich aufziehen = Zoom, Doppelklick = zurück; beim Überfahren der Kurve zeigt ein Feld neben dem Mauszeiger Zeit und Wert (zusätzlich in der Legende); *CSV* exportiert die angezeigten Daten. Zeiten ohne Wert (z. B. bei *Schreiben nur bei Änderung*) werden überbrückt, die Linie läuft durch und das Feld am Mauszeiger zeigt den zuletzt gültigen Wert. Wer Ausfälle sehen will, wählt *Lücke ab 15 min / 1 h / 6 h zeigen*: dann wird die Linie bei längeren Pausen unterbrochen (einzelne Werte dazwischen erscheinen als Punkt). Die Einstellung gilt auch auf der Betrachter-Seite und wird im Browser gemerkt. Standardmäßig bekommt jede Variable ein eigenes Diagramm (unterschiedliche Einheiten), abschaltbar.
+
+### Zähler: Verbrauch je Stunde, Tag, Woche, Monat, Jahr
+
+Für Strom-, Wasser-, Gas- und Wärmezähler (Lesekopf, AI-on-the-Edge, Modbus-Zähler, Smart Meter, Wallbox-Energiezähler …):
+
+1. Variable **Bearbeiten → Zähler**: *Zählerart* (Strom – Bezug, Strom – Einspeisung, Wasser, Gas, Wärme, sonstiger) und *Einheit* (kWh, m³, l …) wählen. Beim **Variablen suchen** sind Zählerstände von Leseköpfen (OBIS 1.8.x = Bezug, 2.8.x = Einspeisung, Tasmota `Total_in`/`Total_out`) und AI-on-the-Edge (Wasser, m³) schon vorbelegt.
+2. Im Reiter **Verlauf** oben **Verbrauch je Stunde / Tag / Woche / Monat / Jahr** wählen: Balken mit dem Verbrauch je Zeitraum (Ortszeit). Bezug und Einspeisung zusammen angehakt (*Jede Variable eigenes Diagramm* aus) erscheinen als Balkenpaar. Beim Überfahren zeigt ein Feld Verbrauch und Zählerstand am Beginn und Ende; unter dem Diagramm steht eine **Tabelle** mit Summe und allen Zählerständen (z. B. Ablesung am Monatsersten). *CSV* exportiert die Tabelle.
+3. **Stichtag** (MM-TT): Beginn des Jahresverbrauchs, z. B. `10-01`, wenn der Netzbetreiber am 1. Oktober abliest.
+4. Als Ansicht gespeichert (*Darstellung: Verbrauch je …*) sehen auch Betrachter die Balken.
+
+Der Verbrauch ist die Differenz der Zählerstände; das funktioniert auch mit Variablen, die nicht als Zähler gekennzeichnet sind, und mit Daten, die schon in der Datenbank liegen. Als Zähler gekennzeichnet bereinigt der Collector den Stand vor dem Schreiben:
+* **0-Werte** (typischer Lesefehler) werden verworfen, kleines Rückwärtslaufen durch Rundung ignoriert.
+* **Überlauf bei** (z. B. `65536` für 16-Bit-, `4294967296` für 32-Bit-Register, `100000` für ein 5-stelliges Zählwerk): Springt der Zähler über diese Grenze auf 0, läuft der gespeicherte Stand einfach weiter.
+* **Zählertausch:** Springt der Stand deutlich zurück (oder mit *Max. Verbrauch pro Stunde* unplausibel nach oben), wird er erst übernommen, wenn 3 Werte hintereinander dazu passen. Dann läuft der gespeicherte Stand nahtlos weiter, die Verbrauchsbalken bleiben richtig. Einzelne Ausreißer werden verworfen.
+* In der Variablenliste steht dann zusätzlich der Rohwert („Zähler zeigt …“) und das letzte Ereignis (Überlauf, Zählertausch erkannt, Wert verworfen). *Bereinigung neu beginnen* im Variablen-Dialog setzt das zurück.
+* Ohne Überlauf/Tausch ist der gespeicherte Stand identisch mit dem Zähler. Der Zustand der Bereinigung bleibt über Neustarts erhalten.
 
 ### Voreingestellte Ansichten (für Betrachter)
 
@@ -300,7 +316,7 @@ Zwei Wege, je nach Geschmack auch beide gleichzeitig:
 * Protokoll **SML** (die meisten modernen Zähler: eHZ, ISKRA MT175/MT631, EasyMeter, Logarex, Holley) – 9600 Baud 8N1. Am Zähler ggf. die PIN eingeben und „InF on“ setzen, sonst fehlen Leistung und Nachkommastellen.
 * Protokoll **D0 / IEC 62056-21** (ältere Zähler mit Textausgabe) – oft 300 Baud 7E1 mit Abfrage `/?!`.
 * Anschluss seriell (`/dev/ttyUSB0`, `COM4`) oder **TCP** (ser2net, WLAN-Leseköpfe im Transparent-/Bridge-Modus).
-* Variable = OBIS-Kennzahl, z. B. `1-0:1.8.0` (Bezug), `1-0:2.8.0` (Einspeisung), `1-0:16.7.0` (aktuelle Leistung). **Variablen suchen** zeigt alle Werte des Zählers mit Einheit. SML liefert Zählerstände meist in **Wh** (Faktor 0,001 für kWh).
+* Variable = OBIS-Kennzahl, z. B. `1-0:1.8.0` (Bezug), `1-0:2.8.0` (Einspeisung), `1-0:16.7.0` (aktuelle Leistung). **Variablen suchen** zeigt alle Werte des Zählers mit Einheit. SML liefert Zählerstände meist in **Wh** (Faktor 0,001 für kWh; dann im Zähler-Abschnitt der Variable die Einheit auf kWh ändern). Zählerstände werden beim Suchen gleich als Zähler vorbelegt (siehe *Zähler*).
 
 **WLAN-Lesekopf mit Tasmota (Typ „Stromzähler (WLAN-Lesekopf, Tasmota)“)**
 * Für Hichi, bitShake, Volkszähler-WiFi u. a. mit Tasmota-SML-Skript. IP eintragen, **Variablen suchen** listet die Werte aus dem Skript (z. B. `MT681.Total_in`, `MT681.Power_cur`).
@@ -309,6 +325,7 @@ Zwei Wege, je nach Geschmack auch beide gleichzeitig:
 
 * Für [AI-on-the-Edge-Device](https://github.com/jomjol/AI-on-the-edge-device) auf einer ESP32-CAM. IP eintragen, **Variablen suchen** bietet Zählerstand, Verbrauch pro Minute, Rohwert und vorherigen Wert an.
 * Werte mit Lesefehler (z. B. „Rate too high“ oder nicht erkannte Ziffern) werden nicht geschrieben – in der Datenbank landen nur plausible Zählerstände.
+* Der Zählerstand wird beim Suchen gleich als **Zähler** (Wasser, m³) vorbelegt; für Gas im Variablen-Dialog die Zählerart ändern. Dann gibt es Tages-/Monats-/Jahresverbrauch als Balken (siehe *Zähler*).
 * Abfrageintervall ruhig auf die Erkennungsrunde des Geräts abstimmen (meist 5 Minuten = 300 s).
 
 ## HTTP/REST (JSON)

@@ -71,9 +71,10 @@
         <div class="row space">
           <div class="row" id="hRanges">
             <button data-r="3600">1 h</button><button data-r="21600">6 h</button><button data-r="86400" class="sel">24 h</button>
-            <button data-r="604800">7 Tage</button><button data-r="2592000">30 Tage</button><button data-r="31536000">1 Jahr</button>
+            <button data-r="604800">7 Tage</button><button data-r="2592000">30 Tage</button><button data-r="31536000">1 Jahr</button><button data-r="157680000">5 Jahre</button>
           </div>
           <div class="row">
+            <select id="hMode" title="Kurve oder Verbrauch je Zeitraum (für Zähler)"></select>
             <select id="hGap" title="Wie mit Zeiten ohne Werte umgehen"></select>
             <label class="inline"><input type="checkbox" id="hSplit" checked> Jede Variable eigenes Diagramm</label>
             <label class="inline"><input type="checkbox" id="hAuto"> Auto-Aktualisierung</label>
