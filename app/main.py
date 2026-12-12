@@ -24,7 +24,7 @@ logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("datacollector")
 STATIC = os.path.join(os.path.dirname(__file__), "static")
-VERSION = "0.11.0"
+VERSION = "0.12.0"
 
 
 @asynccontextmanager
@@ -91,6 +91,7 @@ class ConnectionIn(BaseModel):
     tags: dict[str, str] = {}
     params: dict[str, Any] = {}
     targets: list[int] = []
+    write: dict[str, Any] = {}   # {"mode": "immer"|"aenderung", "deadband": 0.5, "heartbeat_s": 900}
 
 
 class TargetIn(BaseModel):
@@ -108,6 +109,7 @@ class VariableIn(BaseModel):
     scale: float = 1
     offset: float = 0
     params: dict[str, Any] = {}
+    write: dict[str, Any] = {}   # leer = wie Verbindung
 
 
 SECRET = "********"
@@ -191,6 +193,8 @@ def update_conn(cid: int, c: ConnectionIn):
     old = _conn_or_404(cid)
     _validate(c)
     data = c.model_dump()
+    if "write" not in c.model_fields_set:
+        data.pop("write")
     data["params"] = _merge_secrets(data["params"], old["params"])
     try:
         store.update_connection(cid, data)
@@ -274,7 +278,10 @@ def update_var(vid: int, v: VariableIn):
     if not old:
         raise HTTPException(404)
     try:
-        store.update_variable(vid, v.model_dump())
+        data = v.model_dump()
+        if "write" not in v.model_fields_set:
+            data.pop("write")  # ältere Oberflächen/Skripte: Schreibmodus nicht überschreiben
+        store.update_variable(vid, data)
     except Exception as e:
         raise HTTPException(400, str(e))
     manager.restart_if_running(old["connection_id"])

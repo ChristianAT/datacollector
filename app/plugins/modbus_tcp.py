@@ -83,6 +83,7 @@ class _ModbusBase(ConnectionPlugin):
         super().__init__(params)
         self.client = None
         self.lock = threading.Lock()
+        self._single = False  # Gerät lehnt Blockabfragen ab (z. B. KEBA: max. 1 Wert pro Anfrage)
 
     def _make_client(self):
         raise NotImplementedError
@@ -195,6 +196,8 @@ class _ModbusBase(ConnectionPlugin):
                 cur.append(it)
             if cur:
                 chunks.append(cur)
+            if self._single:
+                chunks = [[it] for c in chunks for it in c]
             for chunk in chunks:
                 start = chunk[0][1]
                 end = max(a + n for _, a, n, _ in chunk)
@@ -205,6 +208,16 @@ class _ModbusBase(ConnectionPlugin):
                         raise
                     # Block abgelehnt (z. B. Lücke mit ungültigen Registern) -> einzeln versuchen
                     data = None
+                    if len(chunk) > 1:
+                        ok = 0
+                        for v, a, n, dtype in chunk[:3]:
+                            try:
+                                self._request(rtype, unit, a, n)
+                                ok += 1
+                            except Exception:
+                                pass
+                        if ok == min(3, len(chunk)):
+                            self._single = True  # einzeln klappt, Block nicht -> ab jetzt immer einzeln
                 for v, a, n, dtype in chunk:
                     try:
                         part = data[a - start:a - start + n] if data is not None else self._request(rtype, unit, a, n)

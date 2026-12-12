@@ -65,9 +65,30 @@ function commonConnFields(c) {
   <div class="full"><span class="lbl">Schreiben nach</span><div class="row">${TARGETS.map(t =>
     `<label class="inline"><input type="checkbox" name="_target" value="${t.id}"${(c.targets || []).includes(t.id) ? " checked" : ""}> ${esc(t.name)}${t.enabled ? "" : " (inaktiv)"}</label>`).join("")
     || `<span class="muted">Noch keine Datenbank angelegt (Reiter „Datenbanken“).</span>`}</div>
-    <span class="help">Nichts angehakt = in alle aktiven Datenbanken schreiben.</span></div>`;
+    <span class="help">Nichts angehakt = in alle aktiven Datenbanken schreiben.</span></div>
+  ${writeFields(c.write || {}, false)}`;
 }
 const readTargets = form => $$("input[name=_target]:checked", form).map(i => +i.value);
+
+// Schreibmodus: immer oder nur bei Änderung (Totzone + Pflicht-Schreiben)
+function writeFields(w, isVar) {
+  const opts = isVar ? [["", "wie Verbindung"], ["immer", "jede Abfrage"], ["aenderung", "nur bei Änderung"]]
+                     : [["immer", "jede Abfrage"], ["aenderung", "nur bei Änderung"]];
+  const mode = w.mode || (isVar ? "" : "immer");
+  return `<label>Schreiben<select name="_wmode">${opts.map(([k, l]) => `<option value="${k}"${k === mode ? " selected" : ""}>${l}</option>`).join("")}</select>
+      <span class="help">„nur bei Änderung“ spart Speicher bei langsam veränderlichen Werten</span></label>
+    <label>Totzone<input name="_wdead" type="number" step="any" min="0" value="${w.deadband ?? ""}" placeholder="${isVar ? "wie Verbindung" : "0 = jede Änderung"}">
+      <span class="help">Geschrieben wird erst, wenn sich der Wert um mehr als diesen Betrag ändert (z. B. 0,5 °C)</span></label>
+    <label>Spätestens schreiben nach (s)<input name="_wbeat" type="number" step="1" min="0" value="${w.heartbeat_s ?? ""}" placeholder="${isVar ? "wie Verbindung" : "600"}">
+      <span class="help">Pflicht-Schreiben, damit im Verlauf keine Lücken entstehen. 0 = nie</span></label>`;
+}
+function readWrite(form) {
+  const w = {}, m = form.elements._wmode.value, d = form.elements._wdead.value, b = form.elements._wbeat.value;
+  if (m) w.mode = m;
+  if (d !== "") w.deadband = Number(d);
+  if (b !== "") w.heartbeat_s = Number(b);
+  return w;
+}
 
 // ---------- Verbindungen ----------
 async function loadAll() {
@@ -108,7 +129,8 @@ $("#newConn").onclick = () => {
       const res = await api("/api/connections", {method: "POST", body: {
         name: form.elements._name.value, type: p.type_id, enabled: false,
         interval_s: Number(form.elements._interval.value || 5), measurement: form.elements._measurement.value,
-        tags: strToTags(form.elements._tags.value), params: readFields(form, p.connection_fields), targets: readTargets(form)}});
+        tags: strToTags(form.elements._tags.value), params: readFields(form, p.connection_fields), targets: readTargets(form),
+        write: readWrite(form)}});
       SEL = res.id;
       await loadAll();
     },
@@ -139,7 +161,8 @@ function renderDetail() {
       await api(`/api/connections/${c.id}`, {method: "PUT", body: {
         name: form.elements._name.value, type: c.type, enabled: c.enabled,
         interval_s: Number(form.elements._interval.value || 5), measurement: form.elements._measurement.value,
-        tags: strToTags(form.elements._tags.value), params: readFields(form, p.connection_fields), targets: readTargets(form)}});
+        tags: strToTags(form.elements._tags.value), params: readFields(form, p.connection_fields), targets: readTargets(form),
+        write: readWrite(form)}});
       await loadAll(); flash(box, "Gespeichert.");
     } catch (err) { flash(box, "Fehler: " + err.message); }
   };
@@ -196,11 +219,12 @@ function editVar(c, v) {
     <label>Faktor<input name="_scale" type="number" step="any" value="${v.scale}"></label>
     <label>Offset<input name="_offset" type="number" step="any" value="${v.offset}"></label>
     <label>Measurement (optional)<input name="_measurement" value="${esc(v.measurement)}" placeholder="wie Verbindung"></label>
-    <label>Zusätzliche Tags<input name="_tags" value="${esc(tagsToStr(v.tags))}"></label>`,
+    <label>Zusätzliche Tags<input name="_tags" value="${esc(tagsToStr(v.tags))}"></label>
+    ${writeFields(v.write || {}, true)}`,
     async form => {
       const body = {name: form.elements._name.value, enabled: v.enabled, measurement: form.elements._measurement.value,
         tags: strToTags(form.elements._tags.value), scale: Number(form.elements._scale.value || 1),
-        offset: Number(form.elements._offset.value || 0), params: readFields(form, p.variable_fields)};
+        offset: Number(form.elements._offset.value || 0), params: readFields(form, p.variable_fields), write: readWrite(form)};
       if (v.id) await api(`/api/variables/${v.id}`, {method: "PUT", body});
       else await api(`/api/connections/${c.id}/variables`, {method: "POST", body});
       await loadAll();

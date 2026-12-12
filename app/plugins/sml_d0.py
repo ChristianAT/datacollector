@@ -132,9 +132,8 @@ class SmlD0Plugin(ConnectionPlugin):
         except Exception:
             pass
         if (p.get("protocol") or SML) == SML:
-            from smllib import SmlStreamReader
-            from smllib.const import UNITS
-            reader = SmlStreamReader()
+            from ._sml import StreamReader, obis_values
+            reader = StreamReader()
             last_err = None
             while time.monotonic() < deadline:
                 chunk = self.ser.read(512)
@@ -142,25 +141,14 @@ class SmlD0Plugin(ConnectionPlugin):
                     continue
                 reader.add(chunk)
                 while True:
-                    try:
-                        frame = reader.get_frame()
-                    except Exception as e:  # CRC-Fehler o. Ä. -> nächstes Telegramm abwarten
-                        last_err = e
-                        reader.clear()
-                        break
+                    frame = reader.get_frame()
                     if frame is None:
                         break
                     try:
-                        entries = frame.get_obis()
-                    except Exception as e:
+                        out = obis_values(frame)
+                    except Exception as e:  # CRC-Fehler o. Ä. -> nächstes Telegramm abwarten
                         last_err = e
                         continue
-                    out = {}
-                    for e in entries:
-                        val = e.get_value()
-                        if isinstance(val, (bytes, bytearray)):
-                            val = val.decode() if val and all(32 <= b < 127 for b in val) else val.hex()
-                        out[norm_obis(e.obis)] = (val, UNITS.get(e.unit, "") if e.unit else "")
                     if out:
                         return out
             raise TimeoutError("Kein gültiges SML-Telegramm empfangen" + (f" ({last_err})" if last_err else "")

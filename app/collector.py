@@ -54,6 +54,7 @@ class Worker:
         self.state = {"state": "gestartet", "error": None, "last_read": None, "cycles": 0,
                       "read_ms": None, "info": {}}
         self.values: dict[int, dict] = {}
+        self.last_written: dict[int, tuple] = {}  # vid -> (wert, zeitpunkt) für "nur bei Änderung"
         self.plugin = None
 
     def start(self):
@@ -116,6 +117,15 @@ class Worker:
         self._disconnect()
         self.state["state"] = "gestoppt"
 
+    def _should_write(self, v, val, now) -> bool:
+        on_change, deadband, heartbeat = write_policy(self.conn, v)
+        last = self.last_written.get(v["id"])
+        if on_change and last is not None and not changed(last[0], val, deadband) \
+                and not (heartbeat > 0 and now - last[1] >= heartbeat):
+            return False
+        self.last_written[v["id"]] = (val, now)
+        return True
+
     def _cycle(self):
         variables = store.list_variables(self.cid, only_enabled=True)
         if not variables:
@@ -140,6 +150,8 @@ class Worker:
             val = _apply_scale(val, v)
             self.values[v["id"]] = {"value": val if isinstance(val, (int, float, bool, str)) else str(val),
                                     "error": None, "ts": now}
+            if not self._should_write(v, val, now):
+                continue
             records.append({
                 "measurement": v.get("measurement") or conn_meas,
                 "tags": {k: str(tv) for k, tv in {**conn_tags, **(v.get("tags") or {})}.items()},
@@ -157,9 +169,36 @@ class Worker:
         self.state.update(state="verbunden", error=f"{errors} Variable(n) mit Fehler" if errors else None)
 
 
+def write_policy(conn: dict, var: dict) -> tuple[bool, float, float]:
+    """(nur_bei_aenderung, totzone, pflicht_schreiben_s) – Variable überschreibt Verbindung."""
+    cw, vw = conn.get("write") or {}, var.get("write") or {}
+    mode = vw.get("mode") if vw.get("mode") in ("immer", "aenderung") else cw.get("mode", "immer")
+
+    def num(key, default):
+        for src in (vw, cw):
+            x = src.get(key)
+            if x not in (None, ""):
+                try:
+                    return max(0.0, float(x))
+                except (TypeError, ValueError):
+                    pass
+        return default
+    return mode == "aenderung", num("deadband", 0.0), num("heartbeat_s", 600.0)
+
+
+def changed(old, new, deadband: float) -> bool:
+    if isinstance(old, dict) or isinstance(new, dict):
+        return old != new
+    if isinstance(old, (int, float)) and isinstance(new, (int, float)) \
+            and not isinstance(old, bool) and not isinstance(new, bool):
+        return abs(new - old) > deadband if deadband > 0 else new != old
+    return old != new
+
+
 class Manager:
     def __init__(self):
         self.workers: dict[int, Worker] = {}
+        self._last_written: dict[int, dict] = {}
         self.lock = threading.Lock()
 
     def start_all(self):
@@ -174,6 +213,8 @@ class Manager:
             if not conn or conn["type"] not in REGISTRY:
                 return
             w = Worker(conn)
+            # "Nur bei Änderung" über Neustarts (z. B. Variable bearbeitet) hinweg beibehalten
+            w.last_written = self._last_written.setdefault(cid, {})
             self.workers[cid] = w
             w.start()
 

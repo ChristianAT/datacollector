@@ -443,3 +443,143 @@ class AiOnTheEdgePlugin(_HttpBase):
                                   "label": f"{num}: {label}", "info": str(entry.get(f))[:40],
                                   "params": {"number": num, "field": f}})
         return items
+
+
+# ------------------------------------------------------------ Fronius Solar API
+FRONIUS_ENDPOINTS = {
+    "powerflow": ("/solar_api/v1/GetPowerFlowRealtimeData.fcgi", lambda d: d),
+    "inverter": ("/solar_api/v1/GetInverterRealtimeData.cgi?Scope=Device&DeviceId={dev}&DataCollection=CommonInverterData",
+                 lambda d: d),
+    "meter": ("/solar_api/v1/GetMeterRealtimeData.cgi?Scope=System", lambda d: d),
+    "storage": ("/solar_api/v1/GetStorageRealtimeData.cgi?Scope=System", lambda d: d),
+}
+
+
+class FroniusSolarApiPlugin(_HttpBase):
+    type_id = "fronius_api"
+    label = "Fronius (Solar API)"
+    description = ("Fronius-Wechselrichter (Symo, Primo, Gen24, Tauro) über die lokale Solar API – ohne Modbus. "
+                   "Liefert Leistungsfluss (PV, Netz, Verbrauch, Akku), Wechselrichter-, Smart-Meter- und Speicherwerte.")
+    connection_fields = [
+        Field("host", "IP-Adresse", required=True, help="IP des Wechselrichters bzw. Datamanagers"),
+        Field("device_id", "Wechselrichter-Nr. (DeviceId)", "number", 1),
+        Field("timeout", "Timeout (s)", "number", 5),
+    ]
+    variable_fields = [
+        Field("json_path", "Wert", required=True,
+              help="z. B. powerflow.Site.P_PV, powerflow.Site.P_Grid, inverter.PAC.Value, meter.0.PowerReal_P_Sum"),
+        Field("datatype", "Datentyp", "select", "auto", options=DTYPES),
+    ]
+
+    def connect(self):
+        import requests
+        host = self.params["host"].strip()
+        self.base = (host if host.startswith("http") else f"http://{host}").rstrip("/")
+        self.s = requests.Session()
+        doc = self._fetch("powerflow")
+        if not isinstance(doc, dict):
+            raise ConnectionError("Keine Fronius Solar API unter dieser Adresse")
+
+    def _fetch(self, key):
+        path = FRONIUS_ENDPOINTS[key][0].format(dev=int(self.params.get("device_id") or 1))
+        doc = get_json(self.s, self.base + path, self.timeout)
+        if not isinstance(doc, dict):
+            raise ValueError("Unerwartete Antwort")
+        status = doc.get("Head", {}).get("Status", {})
+        if status.get("Code", 0) not in (0, None):
+            raise RuntimeError(f"Fronius: {status.get('Reason') or status.get('UserMessage') or status.get('Code')}")
+        return doc.get("Body", {}).get("Data", {})
+
+    def read(self, variables):
+        cache, out = {}, {}
+        for v in variables:
+            path = (v.get("json_path") or "").strip()
+            key = path.split(".", 1)[0]
+            try:
+                if key not in FRONIUS_ENDPOINTS:
+                    raise ValueError("Pfad muss mit powerflow., inverter., meter. oder storage. beginnen")
+                if key not in cache:
+                    try:
+                        cache[key] = self._fetch(key)
+                    except Exception as e:
+                        cache[key] = e
+                if isinstance(cache[key], Exception):
+                    raise cache[key]
+                try:
+                    val = extract({key: cache[key]}, path, v.get("datatype"))
+                except (KeyError, IndexError):
+                    if key == "inverter":
+                        continue  # nachts liefert der Wechselrichter z. B. kein PAC -> nichts schreiben
+                    raise
+                if val is None:
+                    continue  # z. B. P_PV nachts null
+                out[v["id"]] = val
+            except Exception as e:
+                out[v["id"]] = e
+        if cache and all(isinstance(c, Exception) for c in cache.values()):
+            raise ConnectionError(f"Fronius nicht erreichbar: {next(iter(cache.values()))}")
+        return out
+
+    def browse(self):
+        items = []
+        for key in FRONIUS_ENDPOINTS:
+            try:
+                data = self._fetch(key)
+            except Exception:
+                continue
+            for it in leaves_items({key: data}, lambda p: {"json_path": p, "datatype": "auto"}):
+                if it["label"].endswith(".Unit") or it["label"].endswith("Timestamp"):
+                    continue
+                items.append(it)
+        return items
+
+
+# ------------------------------------------------------------------------ evcc
+class EvccPlugin(_HttpBase):
+    type_id = "evcc"
+    label = "evcc"
+    description = ("Liest den Zustand von evcc (PV, Netz, Hausverbrauch, Akku, Ladepunkte, Fahrzeuge) über /api/state. "
+                   "Bequemer Weg, alle Wallboxen und Fahrzeuge zu erfassen, die evcc schon kennt.")
+    connection_fields = [
+        Field("url", "evcc-URL", required=True, help="z. B. http://192.168.178.60:7070"),
+        Field("timeout", "Timeout (s)", "number", 5),
+    ]
+    variable_fields = [
+        Field("json_path", "Wert", required=True,
+              help="z. B. pvPower, grid.power, homePower, batterySoc, loadpoints[0].chargePower, loadpoints[0].chargedEnergy"),
+        Field("datatype", "Datentyp", "select", "auto", options=DTYPES),
+    ]
+    SKIP = ("forecast", "tariff", "statistics", "vehicles.", "messages", "sponsor", "version", "fatal", "log",
+            "mqtt", "influx", "eebus", "hems", "modbusproxy", "network", "interval", "smartCostType", "currency")
+
+    def connect(self):
+        import requests
+        self.url = self.params["url"].strip().rstrip("/") + "/api/state"
+        self.s = requests.Session()
+        self._state()
+
+    def _state(self):
+        doc = get_json(self.s, self.url, self.timeout)
+        if isinstance(doc, dict) and "result" in doc and isinstance(doc["result"], dict):
+            doc = doc["result"]  # ältere evcc-Versionen
+        if not isinstance(doc, dict):
+            raise ConnectionError("Keine evcc-API unter dieser URL")
+        return doc
+
+    def read(self, variables):
+        doc = self._state()
+        out = {}
+        for v in variables:
+            try:
+                val = extract(doc, (v.get("json_path") or "").strip(), v.get("datatype"))
+                if val is None:
+                    continue
+                out[v["id"]] = val
+            except Exception as e:
+                out[v["id"]] = ValueError(f"{type(e).__name__}: {e}")
+        return out
+
+    def browse(self):
+        items = leaves_items(self._state(), lambda p: {"json_path": p, "datatype": "auto"})
+        return [i for i in items if not i["label"].startswith(self.SKIP)
+                and isinstance(i["info"], str) and i["info"] not in ("", "None")]

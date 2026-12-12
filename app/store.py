@@ -63,6 +63,10 @@ def db():
             cols = [r["name"] for r in _db.execute("PRAGMA table_info(connections)")]
             if "targets" not in cols:
                 _db.execute("ALTER TABLE connections ADD COLUMN targets TEXT NOT NULL DEFAULT '[]'")
+            if "write" not in cols:  # Schreibmodus (immer / bei Änderung), seit v0.12
+                _db.execute("ALTER TABLE connections ADD COLUMN write TEXT NOT NULL DEFAULT '{}'")
+            if "write" not in [r["name"] for r in _db.execute("PRAGMA table_info(variables)")]:
+                _db.execute("ALTER TABLE variables ADD COLUMN write TEXT NOT NULL DEFAULT '{}'")
             _db.commit()
             _migrate_influx(_db)
         return _db
@@ -82,7 +86,7 @@ def _migrate_influx(c):
     c.commit()
 
 
-def _row(r, json_cols=("params", "tags", "targets")):
+def _row(r, json_cols=("params", "tags", "targets", "write")):
     d = dict(r)
     for k in json_cols:
         if k in d:
@@ -107,9 +111,9 @@ def set_setting(key, value):
 
 
 # ---------- connections ----------
-CONN_COLS = ("name", "type", "enabled", "interval_s", "measurement", "tags", "params", "targets")
+CONN_COLS = ("name", "type", "enabled", "interval_s", "measurement", "tags", "params", "targets", "write")
 TARGET_COLS = ("name", "type", "enabled", "params")
-VAR_COLS = ("name", "enabled", "measurement", "tags", "scale", "offset", "params")
+VAR_COLS = ("name", "enabled", "measurement", "tags", "scale", "offset", "params", "write")
 
 
 def _prep(data, cols):
@@ -119,7 +123,7 @@ def _prep(data, cols):
             v = data[k]
             if k == "targets":
                 v = json.dumps([int(x) for x in (v or [])])
-            elif k in ("params", "tags"):
+            elif k in ("params", "tags", "write"):
                 v = json.dumps(v or {})
             elif k == "enabled":
                 v = 1 if v else 0

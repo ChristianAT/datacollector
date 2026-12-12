@@ -73,11 +73,42 @@ SDM = [(n, l, IR, a, "FLOAT32", 1, None, None, None) for n, l, a in [
     ("energie_kwh", "Energie gesamt [kWh]", 342),
 ]]
 
+# Fronius Smart Meter am Wechselrichter (SunSpec Float Modell 213, Unit-ID 200; Abfrage über den Wechselrichter).
+FRONIUS_METER = [(n, l, HR, a, "FLOAT32", 1, None, None, 200) for n, l, a in [
+    ("strom", "Strom gesamt [A]", 40071),
+    ("strom_l1", "Strom L1 [A]", 40073), ("strom_l2", "Strom L2 [A]", 40075), ("strom_l3", "Strom L3 [A]", 40077),
+    ("spannung_l1", "Spannung L1-N [V]", 40081), ("spannung_l2", "Spannung L2-N [V]", 40083),
+    ("spannung_l3", "Spannung L3-N [V]", 40085), ("frequenz", "Frequenz [Hz]", 40095),
+    ("leistung", "Wirkleistung gesamt [W] (Vorzeichen je nach Einbauort prüfen)", 40097),
+    ("leistung_l1", "Wirkleistung L1 [W]", 40099), ("leistung_l2", "Wirkleistung L2 [W]", 40101),
+    ("leistung_l3", "Wirkleistung L3 [W]", 40103), ("scheinleistung", "Scheinleistung [VA]", 40105),
+    ("blindleistung", "Blindleistung [var]", 40113), ("leistungsfaktor", "Leistungsfaktor", 40121),
+    ("energie_export", "Energie exportiert [Wh]", 40129), ("energie_import", "Energie importiert [Wh]", 40137),
+]]
+
+# KEBA KeContact P30 x-Serie / P40 über Modbus TCP (Unit-ID 255, Port 502, alle Werte UINT32).
+KEBA = [(n, l, HR, a, "UINT32", f, None, None, 255) for n, l, a, f in [
+    ("ladezustand", "Ladezustand (0 Start, 1 nicht bereit, 2 bereit, 3 lädt, 4 Fehler, 5 unterbrochen)", 1000, 1),
+    ("kabelzustand", "Kabelzustand (7 = Fahrzeug gesteckt und verriegelt)", 1004, 1),
+    ("fehlercode", "Fehlercode", 1006, 1),
+    ("strom_l1", "Ladestrom L1 [A]", 1008, 0.001), ("strom_l2", "Ladestrom L2 [A]", 1010, 0.001),
+    ("strom_l3", "Ladestrom L3 [A]", 1012, 0.001),
+    ("leistung", "Ladeleistung [W]", 1020, 0.001),
+    ("energie_gesamt", "Energie gesamt [kWh]", 1036, 0.0001),
+    ("spannung_l1", "Spannung L1 [V]", 1040, 1), ("spannung_l2", "Spannung L2 [V]", 1042, 1),
+    ("spannung_l3", "Spannung L3 [V]", 1044, 1),
+    ("leistungsfaktor", "Leistungsfaktor [%]", 1046, 0.1),
+    ("max_strom", "Vorgabe Ladestrom [A]", 1100, 0.001),
+    ("energie_sitzung", "Energie aktuelle Ladung [kWh]", 1502, 0.0001),
+]]
+
 TEMPLATES = {
     "SMA Wechselrichter (Unit-ID 3)": SMA,
     "Fronius (SunSpec Float)": FRONIUS,
     "SolarEdge / SunSpec Int+SF": SUNSPEC_INT,
+    "Fronius Smart Meter (über Wechselrichter, Unit-ID 200)": FRONIUS_METER,
     "Eastron SDM630/SDM120/SDM72 Zähler": SDM,
+    "KEBA P30 x-Serie / P40 Wallbox (Unit-ID 255)": KEBA,
 }
 NONE = "keine"
 

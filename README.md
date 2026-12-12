@@ -2,7 +2,7 @@
 
 Docker-Container für Unraid: liest Werte aus Geräten und schreibt sie in eine oder mehrere Datenbanken.
 
-* **Quellen (Verbindungen):** Siemens S7 (S7CommPlus), Siemens S7 (PUT/GET), Modbus TCP, MQTT, OPC UA, Modbus RTU (RS485), SNMP, HTTP/REST (JSON), Shelly, Tasmota, Home Assistant, IP-Symcon, Stromzähler-Lesekopf (SML/D0, USB/TCP/WLAN), Wasserzähler (AI-on-the-Edge), SQL-Abfragen (MSSQL/MariaDB/PostgreSQL), Simulator
+* **Quellen (Verbindungen):** Siemens S7 (S7CommPlus), Siemens S7 (PUT/GET), Modbus TCP, MQTT, OPC UA, Modbus RTU (RS485), SNMP, Fronius (Solar API), KEBA-Wallbox (UDP), evcc, HTTP/REST (JSON), Shelly, Tasmota, Home Assistant, IP-Symcon, Stromzähler-Lesekopf (SML/D0, USB/TCP/WLAN), Wasserzähler (AI-on-the-Edge), SQL-Abfragen (MSSQL/MariaDB/PostgreSQL), Simulator
 * **Ziele (Datenbanken):** InfluxDB 2.x, Microsoft SQL Server, MariaDB/MySQL, PostgreSQL – pro Verbindung auswählbar
 Alles wird über die Weboberfläche eingerichtet: Verbindung anlegen, Variablen wählen, starten.
 
@@ -180,6 +180,29 @@ Eigene Variablen können zwei neue Felder nutzen: **Skalierungsregister (SunSpec
 * Werte mit Lesefehler (z. B. „Rate too high“ oder nicht erkannte Ziffern) werden nicht geschrieben – in der Datenbank landen nur plausible Zählerstände.
 * Abfrageintervall ruhig auf die Erkennungsrunde des Geräts abstimmen (meist 5 Minuten = 300 s).
 
+## Schreiben nur bei Änderung
+
+Standardmäßig wird jeder gelesene Wert geschrieben (jede Abfrage). In den Verbindungseinstellungen kann **Schreiben: nur bei Änderung** gewählt werden:
+* **Totzone:** geschrieben wird erst, wenn sich der Wert um *mehr* als diesen Betrag gegenüber dem zuletzt geschriebenen Wert ändert (z. B. `0.5` für 0,5 °C). `0` = jede Änderung.
+* **Spätestens schreiben nach (s):** Pflicht-Schreiben, auch wenn sich nichts ändert (Standard 600 s), damit Diagramme keine Lücken haben. `0` = nie.
+* Jede Variable kann das überschreiben (z. B. Zählerstände immer schreiben, Temperaturen nur bei Änderung). Die Anzeige in der Oberfläche zeigt weiterhin jeden gelesenen Wert.
+
+## Fronius
+
+Zwei Wege, je nach Geschmack auch beide gleichzeitig:
+* **Fronius (Solar API):** nur IP eintragen, nichts am Wechselrichter einstellen. **Variablen suchen** listet Leistungsfluss (`powerflow.Site.P_PV`, `P_Grid` (negativ = Einspeisung), `P_Load`, `P_Akku`), Wechselrichter- (`inverter.PAC.Value`, …), Smart-Meter- (`meter.0.…`) und Speicherwerte. Nachts fehlende Werte werden nicht geschrieben.
+* **Modbus TCP** mit den Vorlagen *Fronius (SunSpec Float)* und *Fronius Smart Meter* (Unit-ID 200). Am Wechselrichter muss Modbus TCP aktiviert und *float* eingestellt sein.
+
+## KEBA-Wallbox
+
+* **KEBA Wallbox (UDP)** für P20/P30 c- und x-Serie: IP eintragen. Bei der c-Serie muss DIP-Schalter **DSW1.3 auf ON** stehen. Werte: Ladeleistung `P`, Energie der Ladung `E pres`, Zählerstand `E total` (kWh), Ströme, Spannungen, Ladezustand.
+* Die KEBA antwortet immer an **UDP-Port 7090** – der Collector muss diesen Port empfangen können. Unter Docker/Unraid also Netzwerktyp *Host* verwenden oder `7090/udp` freigeben. Läuft auf demselben Rechner schon **evcc** mit der KEBA, ist der Port belegt: dann die Werte einfach über die **evcc**-Verbindung lesen.
+* **P30 x-Serie (ab Software 1.11) und P40:** alternativ über **Modbus TCP** mit der Vorlage *KEBA P30 x-Serie / P40* (Modbus in der Weboberfläche der Wallbox aktivieren). UDP und Modbus nicht gleichzeitig verwenden. Die KEBA liefert nur einen Wert pro Anfrage – der Collector erkennt das und fragt automatisch einzeln ab.
+
+## evcc
+
+* evcc-URL eintragen (z. B. `http://192.168.178.60:7070`). **Variablen suchen** listet PV-, Netz-, Haus- und Akkuleistung sowie alle Ladepunkte (`loadpoints[0].chargePower`, `loadpoints[0].chargedEnergy`, …).
+
 ## SQL als Quelle
 
 Zusätzlich können MSSQL/MariaDB/PostgreSQL auch als **Verbindung** (Quelle) angelegt werden: jede Variable ist eine `SELECT`-Abfrage, die erste Zeile wird gelesen (mehrere Spalten = mehrere Felder). Schreibende Befehle werden abgelehnt, die Transaktion wird immer zurückgerollt.
@@ -271,3 +294,7 @@ docker run -d --name datacollector --restart unless-stopped -p 8090:8080 -v /opt
 * **MSSQL mit Windows-Anmeldung:** In der Datenbank (Ziel oder Quelle) „Anmeldung: Windows (Konto des Programms/Dienstes)“ wählen – dann wird das Konto verwendet, unter dem der Collector läuft (z. B. das Dienstkonto bzw. bei LocalSystem das Computerkonto `FIRMA\SERVER$`). Alternativ „Windows-Benutzer“ mit `FIRMA\benutzer` und Passwort.
 * Windows SmartScreen warnt beim ersten Start, weil die EXE nicht signiert ist: *Weitere Informationen → Trotzdem ausführen*.
 * Selbst bauen: Python 3.12 installieren, dann `powershell -ExecutionPolicy Bypass -File windows\build.ps1`.
+
+## Lizenz
+
+MIT-Lizenz, siehe [LICENSE](LICENSE). Lizenzen der verwendeten Bibliotheken: [THIRD_PARTY.md](THIRD_PARTY.md).
