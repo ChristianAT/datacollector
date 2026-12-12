@@ -144,11 +144,17 @@ Image neu bauen, fertig – Formulare in der WebUI entstehen automatisch aus `co
 
 * [s7commplus](https://pypi.org/project/s7commplus/) 0.9.0 (S7CommPlus V1/V2-TLS/V3, symbolischer Zugriff). Getestet vom Autor an S7-1200 (FW 4.x) und S7-1500; die **S7-1200 G2 ist dort nicht ausdrücklich validiert**.
 * [python-snap7](https://pypi.org/project/python-snap7/) 3.8 (S7comm PUT/GET)
+* [apprise](https://pypi.org/project/apprise/) (Benachrichtigungen)
 * [asyncua](https://pypi.org/project/asyncua/) 2.2 (OPC UA)
 * [pymodbus](https://pypi.org/project/pymodbus/) 3.16 (Modbus TCP)
 * [paho-mqtt](https://pypi.org/project/paho-mqtt/) 2.1 (MQTT)
 * [pymssql](https://pypi.org/project/pymssql/), [PyMySQL](https://pypi.org/project/PyMySQL/), [psycopg 3](https://pypi.org/project/psycopg/) (SQL)
 * [influxdb-client](https://pypi.org/project/influxdb-client/) (InfluxDB 2.x; 1.8 über Kompatibilitäts-API)
+
+## Benachrichtigung
+
+Reiter **Benachrichtigung**: Kanäle anlegen (E-Mail/SMTP, Pushover, Telegram, ntfy, Gotify, Discord oder eine beliebige [Apprise-URL](https://github.com/caronc/apprise/wiki)) und mit *Testen* prüfen.
+Ist eine gestartete Verbindung oder eine aktive Datenbank länger als die eingestellte Zeit (Standard 5 min) gestört, kommt eine Meldung mit Fehlertext; optional eine Erinnerung alle x Stunden und eine Entwarnung, sobald es wieder läuft.
 
 ## Raspberry Pi / Linux
 
@@ -183,5 +189,7 @@ docker run -d --name datacollector --restart unless-stopped -p 8090:8080 -v /opt
 * Der interne Server lauscht nur auf `127.0.0.1` und ist im Netzwerk nicht sichtbar.
 * Parameter: `--minimized` (im Tray starten), `--no-window` (nur Collector, z. B. als Dienst mit NSSM), `--data <Ordner>`, `--port <Nr>` (interner Port, Standard 8091).
 * **Windows Server / Dauerbetrieb ohne Anmeldung:** Tray-Menü → *Als Windows-Dienst einrichten …* (fragt nach Administratorrechten) oder in einer Admin-Konsole `Datencollector.exe --service-install`. Der Dienst „Datencollector“ startet automatisch mit Windows, läuft ohne angemeldeten Benutzer und wird nach Abstürzen neu gestartet. Die bisherige Konfiguration wird übernommen; Daten danach in `%ProgramData%\Datencollector`. Zur Bedienung einfach `Datencollector.exe` öffnen – das Fenster verbindet sich mit dem Dienst. Mit `--service-install --host 0.0.0.0 --port 8090` ist die Oberfläche zusätzlich im Netzwerk per Browser erreichbar (dann WebUI-Passwort setzen: Umgebungsvariablen `WEBUI_USER`/`WEBUI_PASSWORD` systemweit). Entfernen: Tray-Menü oder `--service-remove`.
+* **Domäne / Dienstkonto:** Standard ist LocalSystem. Für Zugriff auf Netzwerkressourcen bzw. MSSQL mit Windows-Anmeldung unter einem Domänenkonto installieren: `Datencollector.exe --service-install --service-user FIRMA\svc-collector --service-password ...` oder mit gMSA: `--service-user FIRMA\gmsa-collector$` (ohne Passwort). Das Recht „Als Dienst anmelden“ und Schreibrechte auf den Datenordner werden automatisch gesetzt.
+* **MSSQL mit Windows-Anmeldung:** In der Datenbank (Ziel oder Quelle) „Anmeldung: Windows (Konto des Programms/Dienstes)“ wählen – dann wird das Konto verwendet, unter dem der Collector läuft (z. B. das Dienstkonto bzw. bei LocalSystem das Computerkonto `FIRMA\SERVER$`). Alternativ „Windows-Benutzer“ mit `FIRMA\benutzer` und Passwort.
 * Windows SmartScreen warnt beim ersten Start, weil die EXE nicht signiert ist: *Weitere Informationen → Trotzdem ausführen*.
 * Selbst bauen: Python 3.12 installieren, dann `powershell -ExecutionPolicy Bypass -File windows\build.ps1`.

@@ -249,6 +249,8 @@ def main():
     ap.add_argument("--service-remove", action="store_true")
     ap.add_argument("--service-status", action="store_true")
     ap.add_argument("--migrate-from", help=argparse.SUPPRESS)
+    ap.add_argument("--service-user", help="Dienstkonto, z. B. FIRMA\\svc-collector oder FIRMA\\gmsa-collector$ (Standard: LocalSystem)")
+    ap.add_argument("--service-password", help="Passwort des Dienstkontos (bei gMSA weglassen)")
     ap.add_argument("--quiet", action="store_true", help="keine Meldungsfenster (für Skripte)")
     args = ap.parse_args()
 
@@ -278,7 +280,14 @@ def main():
                             shutil.copytree(os.path.join(os.path.dirname(src), sub), os.path.join(target, sub),
                                             dirs_exist_ok=True)
                 port = args.port if "--port" in sys.argv else win_service.DEFAULT_PORT
-                msg = win_service.install(port, args.host)
+                pw = args.service_password
+                if args.service_user and not args.service_user.endswith("$") and not pw and not args.quiet:
+                    import getpass
+                    try:
+                        pw = getpass.getpass(f"Passwort für {args.service_user}: ")
+                    except Exception:
+                        pw = None
+                msg = win_service.install(port, args.host, args.service_user, pw)
                 say(msg + f"\n\nDaten: {target}\nZur Bedienung einfach Datencollector.exe öffnen"
                     + (f" oder im Browser http://<server>:{port}" if args.host != "127.0.0.1" else "") + ".")
             else:
@@ -332,7 +341,7 @@ def main():
             ok_gui = False
         drivers = {}
         for mod in ("pymssql", "pymysql", "psycopg", "s7commplus", "s7", "pymodbus", "paho.mqtt.client", "influxdb_client", "asyncua.sync",
-                    "win32serviceutil", "servicemanager"):
+                    "win32serviceutil", "servicemanager", "apprise"):
             try:
                 __import__(mod)
                 drivers[mod] = "ok"

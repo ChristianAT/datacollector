@@ -99,7 +99,23 @@ def run_as_service():
     servicemanager.StartServiceCtrlDispatcher()
 
 
-def install(port: int = DEFAULT_PORT, host: str = "127.0.0.1") -> str:
+def _grant_logon_as_service(account: str):
+    """Recht 'Als Dienst anmelden' (SeServiceLogonRight) für das Konto setzen."""
+    import win32security
+    sid = win32security.LookupAccountName(None, account)[0]
+    policy = win32security.LsaOpenPolicy(None, win32security.POLICY_ALL_ACCESS)
+    try:
+        win32security.LsaAddAccountRights(policy, sid, ["SeServiceLogonRight"])
+    finally:
+        win32security.LsaClose(policy)
+
+
+def _grant_folder(account: str, folder: str):
+    subprocess.run(["icacls", folder, "/grant", f"{account}:(OI)(CI)M", "/T", "/Q"], capture_output=True)
+
+
+def install(port: int = DEFAULT_PORT, host: str = "127.0.0.1", user: str | None = None,
+            password: str | None = None) -> str:
     import win32service
     import win32serviceutil
     cls = _service_class()
@@ -114,15 +130,21 @@ def install(port: int = DEFAULT_PORT, host: str = "127.0.0.1") -> str:
         win32serviceutil.RemoveService(SERVICE_NAME)
     except Exception:
         pass
+    if user:
+        # Domänenkonto (DOMÄNE\\konto), lokales Konto (.\\konto) oder gMSA (DOMÄNE\\gmsa$ ohne Passwort)
+        _grant_logon_as_service(user)
+        _grant_folder(user, service_data_dir())
     win32serviceutil.InstallService(
         f"{cls.__module__}.{cls.__name__}", SERVICE_NAME, DISPLAY_NAME,
         startType=win32service.SERVICE_AUTO_START, exeName=exe,
-        exeArgs=f"--service-run --port {port} --host {host}", description=DESCRIPTION)
+        exeArgs=f"--service-run --port {port} --host {host}", description=DESCRIPTION,
+        userName=user or None, password=(password or None) if user else None)
     # bei Absturz nach 5 s / 5 s / 30 s neu starten
     subprocess.run(["sc.exe", "failure", SERVICE_NAME, "reset=", "86400",
                     "actions=", "restart/5000/restart/5000/restart/30000"], capture_output=True)
     win32serviceutil.StartService(SERVICE_NAME)
-    return f"Dienst '{SERVICE_NAME}' installiert und gestartet (Port {port}, {host})."
+    return (f"Dienst '{SERVICE_NAME}' installiert und gestartet (Port {port}, {host}, "
+            f"Konto: {user or 'LocalSystem'}).")
 
 
 def remove() -> str:

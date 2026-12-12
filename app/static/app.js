@@ -18,6 +18,7 @@ $$(".tab").forEach(b => b.onclick = () => {
   $$(".tab").forEach(x => x.classList.toggle("active", x === b));
   $$(".view").forEach(v => v.classList.toggle("hidden", v.id !== "view-" + b.dataset.view));
   if (b.dataset.view === "targets") loadTargets();
+  if (b.dataset.view === "notify") loadNotify();
 });
 
 // ---------- Formularfelder aus Plugin-Schema ----------
@@ -371,6 +372,78 @@ $("#newTarget").onclick = () => {
       $("#tNewTest").onclick = () => testTarget(form, form.elements._type.value, null, $("#tNewResult"));
     });
 };
+
+// ---------- Benachrichtigung ----------
+let NOTIFY = null;
+async function loadNotify() {
+  NOTIFY = await api("/api/notify");
+  const f = $("#notifyForm");
+  f.elements.enabled.checked = NOTIFY.enabled; f.elements.recovery.checked = NOTIFY.recovery;
+  f.elements.delay_min.value = NOTIFY.delay_min; f.elements.repeat_h.value = NOTIFY.repeat_h;
+  $("#channelList").innerHTML = NOTIFY.channels.map(c => `<tr data-id="${c.id}">
+      <td><input type="checkbox" class="chEn"${c.enabled ? " checked" : ""}></td><td>${esc(c.name)}</td>
+      <td>${esc(NOTIFY.channel_types[c.type]?.label || c.type)}</td>
+      <td><button class="chTest">Testen</button> <button class="chEdit">Bearbeiten</button> <button class="chDel danger">✕</button></td></tr>`).join("")
+    || `<tr><td colspan="4" class="muted">Noch kein Kanal. Mit „+ Kanal“ z. B. E-Mail, Pushover oder Telegram einrichten.</td></tr>`;
+  $$("#channelList tr[data-id]").forEach(tr => {
+    const c = NOTIFY.channels.find(x => x.id === tr.dataset.id);
+    $(".chEdit", tr).onclick = () => editChannel(c);
+    $(".chDel", tr).onclick = async () => { if (confirm(`Kanal "${c.name}" löschen?`)) { await api(`/api/notify/channels/${c.id}`, {method: "DELETE"}); loadNotify(); } };
+    $(".chEn", tr).onchange = async e => { await api("/api/notify/channels", {method: "POST", body: {...c, enabled: e.target.checked}}); loadNotify(); };
+    $(".chTest", tr).onclick = async e => {
+      e.target.disabled = true; $("#notifyMonitor").textContent = "Sende Testnachricht …";
+      const r = await api("/api/notify/test", {method: "POST", body: c}).catch(err => ({ok: false, result: err.message}));
+      e.target.disabled = false; $("#notifyMonitor").textContent = `${c.name}: ${r.ok ? "Testnachricht gesendet ✓" : r.result}`;
+    };
+  });
+  const m = NOTIFY.monitor, d = Object.entries(m.disturbed);
+  if (!$("#notifyMonitor").textContent || $("#notifyMonitor").dataset.auto) {
+    $("#notifyMonitor").dataset.auto = "1";
+    $("#notifyMonitor").textContent = (d.length ? "Aktuell gestört: " + d.map(([k, v]) => `${k} (${v} min)`).join(", ") : "Aktuell keine Störung.")
+      + (m.last_send ? `\nLetzte Meldung: ${new Date(m.last_send.ts * 1000).toLocaleString()} – ${m.last_send.title}` : "");
+  }
+}
+
+$("#notifyForm").onsubmit = async e => {
+  e.preventDefault();
+  const f = e.target;
+  try {
+    await api("/api/notify/settings", {method: "PUT", body: {enabled: f.elements.enabled.checked, recovery: f.elements.recovery.checked,
+      delay_min: Number(f.elements.delay_min.value || 0), repeat_h: Number(f.elements.repeat_h.value || 0)}});
+    $("#notifyResult").textContent = "Gespeichert.";
+  } catch (err) { $("#notifyResult").textContent = "Fehler: " + err.message; }
+};
+
+function editChannel(c) {
+  const types = NOTIFY.channel_types;
+  c = c || {name: "", type: "email", enabled: true, params: {}};
+  openDialog(`<h2 class="full">${c.id ? "Kanal bearbeiten" : "Neuer Kanal"}</h2>
+    <label>Typ<select name="_type"${c.id ? " disabled" : ""}>${Object.entries(types).map(([k, t]) => `<option value="${k}"${k === c.type ? " selected" : ""}>${esc(t.label)}</option>`).join("")}</select></label>
+    <label>Name *<input name="_name" value="${esc(c.name)}" required></label>
+    <div id="chFields" class="full grid"></div>
+    <div class="full row"><button type="button" id="chTestBtn">Testnachricht senden</button></div><pre class="result full" id="chTestRes"></pre>`,
+    async form => {
+      const type = form.elements._type.value;
+      await api("/api/notify/channels", {method: "POST", body: {id: c.id, name: form.elements._name.value, type, enabled: c.enabled, params: readFields(form, types[type].fields)}});
+      loadNotify();
+    },
+    form => {
+      const upd = () => {
+        const type = form.elements._type.value;
+        if (!form.elements._name.value || Object.values(types).some(t => t.label === form.elements._name.value)) form.elements._name.value = types[type].label;
+        $("#chFields").innerHTML = types[type].fields.map(f => fieldHtml(f, type === c.type ? c.params[f.key] : undefined)).join("");
+      };
+      form.elements._type.onchange = upd; upd();
+      $("#chTestBtn").onclick = async () => {
+        const type = form.elements._type.value;
+        $("#chTestRes").textContent = "Sende …";
+        const r = await api("/api/notify/test", {method: "POST", body: {id: c.id, name: form.elements._name.value || "Test", type, params: readFields(form, types[type].fields)}})
+          .catch(err => ({ok: false, result: err.message}));
+        $("#chTestRes").textContent = r.ok ? "Testnachricht gesendet ✓" : r.result;
+      };
+    });
+}
+$("#newChannel").onclick = () => editChannel();
 
 // ---------- Import ----------
 $("#importBtn").onclick = async () => {

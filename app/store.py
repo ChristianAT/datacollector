@@ -244,7 +244,11 @@ def export_all():
         t = dict(t)
         t["params"] = {k: v for k, v in t["params"].items() if k not in ("token", "password")}
         tg.append(t)
-    return {"version": 2, "targets": tg, "connections": conns}
+    nt = dict(get_setting("notify", {}) or {})
+    nt["channels"] = [{**c, "params": {k: v for k, v in c.get("params", {}).items()
+                                       if k not in ("password", "app_token", "bot_token", "token", "webhook", "url")}}
+                      for c in nt.get("channels", [])]
+    return {"version": 2, "targets": tg, "connections": conns, "notify": nt}
 
 
 def import_all(data, replace=False):
@@ -252,6 +256,8 @@ def import_all(data, replace=False):
         if replace:
             db().execute("DELETE FROM connections")
             db().commit()
+        if data.get("notify") and not get_setting("notify"):
+            set_setting("notify", data["notify"])
         id_map = {}
         for t in data.get("targets", []):
             old = t.pop("id", None)

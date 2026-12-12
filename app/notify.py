@@ -1,0 +1,220 @@
+"""Benachrichtigung bei Verbindungsabbrüchen (Bibliothek: apprise).
+
+Überwacht Verbindungen (Quellen) und Datenbanken (Ziele). Ist etwas länger als
+die eingestellte Wartezeit gestört, geht eine Meldung an alle aktiven Kanäle;
+bei Wiederherstellung eine Entwarnung.
+"""
+from __future__ import annotations
+
+import logging
+import socket
+import threading
+import time
+import uuid
+from urllib.parse import quote, urlparse
+
+from . import store
+from .plugins.base import Field
+
+log = logging.getLogger(__name__)
+SECRET = "********"
+
+CHANNEL_TYPES = {
+    "email": {
+        "label": "E-Mail (SMTP)",
+        "fields": [
+            Field("host", "SMTP-Server", required=True, help="z. B. smtp.gmail.com, mail.gmx.net"),
+            Field("port", "Port", "number", 587),
+            Field("security", "Verschlüsselung", "select", "STARTTLS", options=["STARTTLS", "SSL/TLS", "keine"]),
+            Field("user", "Benutzer"),
+            Field("password", "Passwort", "password", help="Bei Gmail/Outlook ein App-Passwort verwenden"),
+            Field("from_addr", "Absender", required=True),
+            Field("to_addr", "Empfänger", required=True, help="Mehrere mit Komma trennen"),
+        ],
+    },
+    "pushover": {
+        "label": "Pushover",
+        "fields": [
+            Field("user_key", "User Key", required=True),
+            Field("app_token", "API Token (Anwendung)", "password", required=True),
+            Field("priority", "Priorität", "select", "high", options=["normal", "high", "emergency"]),
+        ],
+    },
+    "telegram": {
+        "label": "Telegram",
+        "fields": [
+            Field("bot_token", "Bot-Token", "password", required=True, help="von @BotFather, z. B. 123456:ABC-DEF…"),
+            Field("chat_id", "Chat-ID", required=True, help="eigene ID z. B. über @userinfobot"),
+        ],
+    },
+    "ntfy": {
+        "label": "ntfy",
+        "fields": [
+            Field("server", "Server", default="https://ntfy.sh"),
+            Field("topic", "Topic", required=True),
+            Field("token", "Access-Token", "password", help="Optional, bei geschütztem Topic"),
+        ],
+    },
+    "gotify": {
+        "label": "Gotify",
+        "fields": [
+            Field("server", "Server-URL", required=True, help="z. B. http://192.168.178.60:8070"),
+            Field("token", "App-Token", "password", required=True),
+        ],
+    },
+    "discord": {
+        "label": "Discord",
+        "fields": [Field("webhook", "Webhook-URL", "password", required=True)],
+    },
+    "apprise": {
+        "label": "Eigene Apprise-URL",
+        "fields": [Field("url", "Apprise-URL", "password", required=True,
+                         help="Für weitere Dienste, siehe github.com/caronc/apprise/wiki")],
+    },
+}
+
+
+def _q(s):
+    return quote(str(s or ""), safe="")
+
+
+def build_url(ch: dict) -> str:
+    t, p = ch["type"], ch.get("params") or {}
+    if t == "email":
+        sec = p.get("security") or "STARTTLS"
+        scheme = "mailto" if sec == "keine" else "mailtos"
+        auth = f"{_q(p.get('user'))}:{_q(p.get('password'))}@" if p.get("user") else ""
+        mode = {"STARTTLS": "&mode=starttls", "SSL/TLS": "&mode=ssl"}.get(sec, "")
+        to = ",".join(x.strip() for x in str(p.get("to_addr", "")).split(",") if x.strip())
+        return (f"{scheme}://{auth}{p['host'].strip()}:{int(p.get('port') or 587)}"
+                f"?from={_q(p.get('from_addr'))}&to={_q(to)}{mode}")
+    if t == "pushover":
+        return f"pover://{_q(p['user_key'])}@{_q(p['app_token'])}?priority={p.get('priority') or 'high'}"
+    if t == "telegram":
+        return f"tgram://{p['bot_token'].strip()}/{p['chat_id'].strip()}"
+    if t == "ntfy":
+        u = urlparse((p.get("server") or "https://ntfy.sh").strip())
+        scheme = "ntfys" if u.scheme == "https" else "ntfy"
+        tok = f"?token={_q(p['token'])}" if p.get("token") else ""
+        return f"{scheme}://{u.netloc}{u.path.rstrip('/')}/{_q(p['topic'])}{tok}"
+    if t == "gotify":
+        u = urlparse(p["server"].strip())
+        scheme = "gotifys" if u.scheme == "https" else "gotify"
+        return f"{scheme}://{u.netloc}{u.path.rstrip('/')}/{_q(p['token'])}"
+    if t == "discord":
+        return p["webhook"].strip()  # apprise versteht Webhook-URLs direkt
+    if t == "apprise":
+        return p["url"].strip()
+    raise ValueError(f"Unbekannter Kanal {t}")
+
+
+def send(channels: list[dict], title: str, body: str) -> dict:
+    import apprise
+    results = {}
+    for ch in channels:
+        a = apprise.Apprise()
+        try:
+            if not a.add(build_url(ch)):
+                results[ch["name"]] = "ungültige Einstellungen"
+                continue
+            ok = a.notify(title=title, body=body)
+            results[ch["name"]] = "ok" if ok else "Senden fehlgeschlagen (Details im Log)"
+        except Exception as e:
+            results[ch["name"]] = f"Fehler: {e}"
+    return results
+
+
+# ---------------- Einstellungen ----------------
+DEFAULTS = {"enabled": True, "delay_min": 5, "recovery": True, "repeat_h": 0, "channels": []}
+
+
+def get_cfg() -> dict:
+    cfg = {**DEFAULTS, **(store.get_setting("notify", {}) or {})}
+    return cfg
+
+
+def masked_cfg() -> dict:
+    cfg = get_cfg()
+    chans = []
+    for ch in cfg["channels"]:
+        fields = CHANNEL_TYPES.get(ch["type"], {}).get("fields", [])
+        pw = {f.key for f in fields if f.type == "password"}
+        chans.append({**ch, "params": {k: (SECRET if k in pw and v else v) for k, v in ch["params"].items()}})
+    return {**cfg, "channels": chans}
+
+
+def merge_channel(new: dict, old: dict | None) -> dict:
+    old_p = (old or {}).get("params", {})
+    new["params"] = {k: (old_p.get(k, "") if v == SECRET else v) for k, v in new.get("params", {}).items()}
+    if not new.get("id"):
+        new["id"] = uuid.uuid4().hex[:8]
+    return new
+
+
+def save_cfg(cfg: dict):
+    store.set_setting("notify", cfg)
+
+
+# ---------------- Überwachung ----------------
+class Monitor:
+    def __init__(self, get_states):
+        """get_states() -> {schlüssel: (anzeigename, gestört: bool, fehlertext)}"""
+        self.get_states = get_states
+        self.since: dict[str, float] = {}
+        self.alerted: dict[str, float] = {}
+        self.last_send: dict | None = None
+        self._stop = threading.Event()
+        self.thread = threading.Thread(target=self._run, name="notify", daemon=True)
+
+    def start(self):
+        self.thread.start()
+
+    def stop(self):
+        self._stop.set()
+
+    def _run(self):
+        while not self._stop.wait(10):
+            try:
+                self.check()
+            except Exception as e:
+                log.warning("Benachrichtigungs-Prüfung fehlgeschlagen: %s", e)
+
+    def check(self):
+        cfg = get_cfg()
+        now = time.time()
+        states = self.get_states()
+        host = socket.gethostname()
+        chans = [c for c in cfg["channels"] if c.get("enabled", True)]
+        delay = float(cfg.get("delay_min") or 0) * 60
+        repeat = float(cfg.get("repeat_h") or 0) * 3600
+        for key in list(self.since):
+            if key not in states:
+                self.since.pop(key, None)
+                self.alerted.pop(key, None)
+        for key, (name, bad, err) in states.items():
+            if bad:
+                self.since.setdefault(key, now)
+                dur = now - self.since[key]
+                last = self.alerted.get(key)
+                due = (last is None and dur >= delay) or (last is not None and repeat and now - last >= repeat)
+                if due and cfg.get("enabled") and chans:
+                    mins = int(dur // 60)
+                    res = send(chans, f"⚠️ Datencollector: {name} gestört",
+                               f"{name} ist seit {mins} min nicht verfügbar.\nFehler: {err or '-'}\nRechner: {host}")
+                    log.warning("Störungsmeldung %s gesendet: %s", name, res)
+                    self.alerted[key] = now
+                    self.last_send = {"ts": now, "title": f"{name} gestört", "result": res}
+            else:
+                if key in self.alerted and cfg.get("enabled") and cfg.get("recovery") and chans:
+                    dur = int((now - self.since.get(key, now)) // 60)
+                    res = send(chans, f"✅ Datencollector: {name} wieder OK",
+                               f"{name} läuft wieder (Ausfall ca. {dur} min).\nRechner: {host}")
+                    log.info("Entwarnung %s gesendet: %s", name, res)
+                    self.last_send = {"ts": now, "title": f"{name} wieder OK", "result": res}
+                self.since.pop(key, None)
+                self.alerted.pop(key, None)
+
+    def snapshot(self):
+        now = time.time()
+        return {"disturbed": {k: round((now - t) / 60, 1) for k, t in self.since.items()},
+                "alerted": list(self.alerted), "last_send": self.last_send}

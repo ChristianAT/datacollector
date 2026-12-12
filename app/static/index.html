@@ -12,6 +12,7 @@
   <nav>
     <button data-view="conns" class="tab active">Verbindungen</button>
     <button data-view="targets" class="tab">Datenbanken</button>
+    <button data-view="notify" class="tab">Benachrichtigung</button>
     <button data-view="backup" class="tab">Sicherung</button>
   </nav>
   <div id="targetBadge" class="badge">Datenbanken: ?</div>
@@ -35,6 +36,28 @@
     </aside>
     <div id="targetDetail" class="detail"><p class="muted">In welche Datenbanken geschrieben wird, legst du hier an.
       Pro Verbindung wählst du dann unter „Einstellungen → Schreiben nach“ aus, welche davon sie benutzt.</p></div>
+  </section>
+
+  <!-- Benachrichtigung -->
+  <section id="view-notify" class="view hidden">
+    <div class="card narrow">
+      <h2>Wann benachrichtigen?</h2>
+      <form id="notifyForm" class="grid">
+        <label class="inline full"><input type="checkbox" name="enabled"> Benachrichtigung aktiv</label>
+        <label>Melden nach Störung von (Minuten)<input name="delay_min" type="number" step="0.5" min="0">
+          <span class="help">Kurze Aussetzer, die sich von selbst erholen, lösen nichts aus.</span></label>
+        <label>Erinnerung alle (Stunden)<input name="repeat_h" type="number" step="0.5" min="0"><span class="help">0 = nur einmal</span></label>
+        <label class="inline full"><input type="checkbox" name="recovery"> Entwarnung senden, wenn es wieder läuft</label>
+        <div class="full row"><button class="primary">Speichern</button></div>
+      </form>
+      <p class="help">Überwacht werden alle gestarteten Verbindungen und alle aktiven Datenbanken.</p>
+      <pre class="result" id="notifyResult"></pre>
+    </div>
+    <div class="card" style="flex:1">
+      <div class="row space"><h2>Kanäle</h2><button id="newChannel" class="primary">+ Kanal</button></div>
+      <table><thead><tr><th>Aktiv</th><th>Name</th><th>Typ</th><th></th></tr></thead><tbody id="channelList"></tbody></table>
+      <pre class="result" id="notifyMonitor"></pre>
+    </div>
   </section>
 
   <!-- Sicherung -->

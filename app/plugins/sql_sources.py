@@ -11,9 +11,13 @@ class MssqlPlugin(SqlPlugin):
     type_id = "mssql"
     label = "Microsoft SQL Server"
     description = "Liest Werte per SQL-Abfrage aus MSSQL (Treiber: pymssql/FreeTDS)."
-    connection_fields = sql_fields(1433, [
+    connection_fields = [Field(f.key, f.label, f.type, f.default, False if f.key == "user" else f.required, f.options, f.help)
+                         for f in sql_fields(1433, [
         Field("instance", "Instanzname", help="Nur bei benannter Instanz ohne festen Port, z. B. SQLEXPRESS"),
-    ])
+        Field("auth", "Anmeldung", "select", "SQL-Server-Login",
+              options=["SQL-Server-Login", "Windows (Konto des Programms/Dienstes)", "Windows-Benutzer (DOMÄNE\\Benutzer)"],
+              help="Windows: nur wenn der Collector unter Windows läuft. 'Konto des Dienstes' = integrierte Anmeldung ohne Passwort."),
+    ])]
     browse_sql = """
         SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS
         WHERE DATA_TYPE IN ('int','bigint','smallint','tinyint','bit','decimal','numeric','float','real','money','smallmoney')
@@ -23,8 +27,9 @@ class MssqlPlugin(SqlPlugin):
         import pymssql
         p = self.params
         server = p["host"] + (f"\\{p['instance']}" if p.get("instance") else "")
-        kwargs = dict(server=server, user=p["user"], password=p.get("password") or "", database=p["database"],
-                      login_timeout=int(p.get("timeout") or 10), timeout=int(p.get("timeout") or 10), autocommit=False)
+        from ..targets import mssql_credentials
+        kwargs = dict(server=server, database=p["database"], login_timeout=int(p.get("timeout") or 10),
+                      timeout=int(p.get("timeout") or 10), autocommit=False, **mssql_credentials(p))
         if not p.get("instance"):
             kwargs["port"] = str(int(p.get("port") or 1433))
         return pymssql.connect(**kwargs)

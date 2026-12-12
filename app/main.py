@@ -18,12 +18,13 @@ from . import store
 from .collector import browse_connection, manager, test_connection
 from .plugins import REGISTRY, load_plugins
 from .targets import TARGET_TYPES, targets
+from . import notify
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("datacollector")
 STATIC = os.path.join(os.path.dirname(__file__), "static")
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 
 
 @asynccontextmanager
@@ -36,6 +37,7 @@ async def lifespan(app):
                              "params": {k: os.environ.get(f"INFLUX_{k.upper()}", "") for k in ("url", "token", "org", "bucket")}})
     targets.reload()
     manager.start_all()
+    monitor.start()
     log.info("Datencollector %s gestartet", VERSION)
     yield
     manager.stop_all()
@@ -43,6 +45,21 @@ async def lifespan(app):
 
 
 app = FastAPI(title="Datencollector", version=VERSION, lifespan=lifespan)
+
+
+def _monitor_states():
+    out = {}
+    names = {c["id"]: c["name"] for c in store.list_connections()}
+    for cid, st in manager.status().items():
+        if st.get("running"):
+            out[f"c{cid}"] = (f"Verbindung „{names.get(cid, cid)}“", st.get("state") == "fehler", st.get("error"))
+    for tid, st in targets.status().items():
+        if st.get("enabled"):
+            out[f"t{tid}"] = (f"Datenbank „{st['name']}“", st.get("ok") is False, st.get("last_error"))
+    return out
+
+
+monitor = notify.Monitor(_monitor_states)
 
 WEB_USER = os.environ.get("WEBUI_USER", "admin")
 WEB_PASS = os.environ.get("WEBUI_PASSWORD", "")
@@ -354,6 +371,76 @@ async def test_target(t: TargetIn, id: int | None = None):
         return {"ok": False, "error": f"{type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}"[:600]}
     finally:
         tgt.close()
+
+
+# ---------- Benachrichtigung ----------
+@app.get("/api/notify")
+def get_notify():
+    return {**notify.masked_cfg(), "monitor": monitor.snapshot(),
+            "channel_types": {k: {"label": v["label"], "fields": [f.to_dict() for f in v["fields"]]}
+                              for k, v in notify.CHANNEL_TYPES.items()}}
+
+
+class NotifySettings(BaseModel):
+    enabled: bool = True
+    delay_min: float = PField(5, ge=0)
+    recovery: bool = True
+    repeat_h: float = PField(0, ge=0)
+
+
+class ChannelIn(BaseModel):
+    id: str | None = None
+    name: str
+    type: str
+    enabled: bool = True
+    params: dict[str, Any] = {}
+
+
+def _check_channel(ch: ChannelIn):
+    t = notify.CHANNEL_TYPES.get(ch.type)
+    if not t:
+        raise HTTPException(400, "Unbekannter Kanal")
+    for f in t["fields"]:
+        if f.required and not str(ch.params.get(f.key, "")).strip():
+            raise HTTPException(400, f"Feld '{f.label}' fehlt")
+
+
+@app.put("/api/notify/settings")
+def put_notify_settings(s_: NotifySettings):
+    cfg = notify.get_cfg()
+    cfg.update(s_.model_dump())
+    notify.save_cfg(cfg)
+    return {"ok": True}
+
+
+@app.post("/api/notify/channels")
+def save_channel(ch: ChannelIn):
+    _check_channel(ch)
+    cfg = notify.get_cfg()
+    old = next((c for c in cfg["channels"] if ch.id and c["id"] == ch.id), None)
+    new = notify.merge_channel(ch.model_dump(), old)
+    cfg["channels"] = [c for c in cfg["channels"] if c["id"] != new["id"]] + [new]
+    notify.save_cfg(cfg)
+    return {"id": new["id"]}
+
+
+@app.delete("/api/notify/channels/{chid}")
+def delete_channel(chid: str):
+    cfg = notify.get_cfg()
+    cfg["channels"] = [c for c in cfg["channels"] if c["id"] != chid]
+    notify.save_cfg(cfg)
+    return {"ok": True}
+
+
+@app.post("/api/notify/test")
+async def test_channel(ch: ChannelIn):
+    _check_channel(ch)
+    old = next((c for c in notify.get_cfg()["channels"] if ch.id and c["id"] == ch.id), None)
+    full = notify.merge_channel(ch.model_dump(), old)
+    res = await run_in_threadpool(notify.send, [full], "Datencollector: Testnachricht",
+                                  "Wenn du das liest, funktioniert die Benachrichtigung. 👍")
+    r = res.get(full["name"], "?")
+    return {"ok": r == "ok", "result": r}
 
 
 @app.get("/api/export")

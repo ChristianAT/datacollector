@@ -257,19 +257,29 @@ class SqlTarget(Target):
         return {"info": f"Verbindung OK, Tabelle '{self.table}' vorhanden ({n} Zeilen)"}
 
 
+def mssql_credentials(p: dict) -> dict:
+    auth = p.get("auth") or "SQL-Server-Login"
+    if auth.startswith("Windows (Konto"):
+        return {}  # integrierte Windows-Anmeldung (SSPI) mit dem Konto, unter dem der Collector läuft
+    return {"user": p.get("user") or "", "password": p.get("password") or ""}
+
+
 class MssqlTarget(SqlTarget):
     type_id = "mssql"
     label = "Microsoft SQL Server"
     description = "Eine Zeile pro Wert in der Tabelle (zeit UTC, measurement, verbindung, feld, wert_num, wert_text, tags)."
     default_port = 1433
-    fields_extra = [Field("instance", "Instanzname", help="Nur bei benannter Instanz ohne festen Port")]
+    fields_extra = [Field("instance", "Instanzname", help="Nur bei benannter Instanz ohne festen Port"),
+                    Field("auth", "Anmeldung", "select", "SQL-Server-Login",
+              options=["SQL-Server-Login", "Windows (Konto des Programms/Dienstes)", "Windows-Benutzer (DOMÄNE\\Benutzer)"],
+              help="Windows: nur wenn der Collector unter Windows läuft. 'Konto des Dienstes' = integrierte Anmeldung ohne Passwort.")]
 
     def _open(self):
         import pymssql
         p = self.params
         server = p["host"] + (f"\\{p['instance']}" if p.get("instance") else "")
-        kw = dict(server=server, user=p["user"], password=p.get("password") or "", database=p["database"],
-                  login_timeout=10, timeout=30, autocommit=False)
+        kw = dict(server=server, database=p["database"], login_timeout=10, timeout=30, autocommit=False,
+                  **mssql_credentials(p))
         if not p.get("instance"):
             kw["port"] = str(int(p.get("port") or 1433))
         return pymssql.connect(**kw)
@@ -351,6 +361,11 @@ class PostgresTarget(SqlTarget):
     def _rows(self, records):
         return super()._rows(records)
 
+
+# MSSQL: Benutzer optional (Windows-Anmeldung)
+MssqlTarget.fields = [Field(f.key, f.label + (" (bei SQL-Login)" if f.key in ("user", "password") else ""), f.type,
+                            f.default, False if f.key == "user" else f.required, f.options, f.help)
+                      for f in MssqlTarget.fields]
 
 TARGET_TYPES: dict[str, type[Target]] = {c.type_id: c for c in (InfluxTarget, MssqlTarget, MariaDbTarget, PostgresTarget)}
 
