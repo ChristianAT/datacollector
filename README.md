@@ -96,6 +96,11 @@ Standardmäßig wird jeder gelesene Wert geschrieben (jede Abfrage). In den Verb
 * **Spätestens schreiben nach (s):** Pflicht-Schreiben, auch wenn sich nichts ändert (Standard 600 s), damit Diagramme keine Lücken haben. `0` = nie.
 * Jede Variable kann das überschreiben (z. B. Zählerstände immer schreiben, Temperaturen nur bei Änderung). Die Anzeige in der Oberfläche zeigt weiterhin jeden gelesenen Wert.
 
+### Massenänderungen und CSV
+
+* In der Variablenliste links Variablen anhaken (oben alle auf einmal). Dann **Aktivieren**, **Deaktivieren**, **Löschen** oder **Gemeinsam bearbeiten …**: Faktor, Offset, Measurement, Tags hinzufügen, Schreibmodus/Totzone sowie z. B. Datentyp oder Byte-Reihenfolge für alle gewählten Variablen. Nur ausgefüllte Felder werden geändert.
+* **CSV exportieren** lädt die Variablenliste als CSV (Trennzeichen `;`, öffnet direkt in Excel). Bearbeiten, speichern und mit **CSV importieren** wieder einlesen: Zeilen mit vorhandenem Namen werden aktualisiert, neue Namen angelegt. Spalten: `name`, `enabled` (1/0), `scale`, `offset`, `measurement`, `tags` (`a=b,c=d`), `schreiben` (`immer`/`aenderung`, leer = wie Verbindung), `totzone`, `spaetestens_s` und dahinter die Parameter des Verbindungstyps (z. B. `address`, `datatype`). So lassen sich auch Variablen von einer Verbindung auf eine andere kopieren.
+
 ## Verlauf (Datenbank-Viewer)
 
 Reiter **Verlauf**: Datenbank wählen, links bis zu 8 Variablen anhaken, Zeitraum wählen (1 h … 1 Jahr). Die Werte werden direkt aus InfluxDB, MSSQL, MariaDB oder PostgreSQL gelesen und auf ca. 1 Punkt pro Bildschirmpixel gemittelt, damit auch ein Jahr flott lädt. Im Diagramm Bereich aufziehen = Zoom, Doppelklick = zurück; Werte beim Überfahren in der Legende; *CSV* exportiert die angezeigten Daten. Standardmäßig bekommt jede Variable ein eigenes Diagramm (unterschiedliche Einheiten), abschaltbar.

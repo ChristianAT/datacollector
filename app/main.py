@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import base64
+import csv
+import io
 import logging
 import os
 import secrets
@@ -25,7 +27,7 @@ logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("datacollector")
 STATIC = os.path.join(os.path.dirname(__file__), "static")
-VERSION = "0.13.0"
+VERSION = "0.14.0"
 
 
 @asynccontextmanager
@@ -292,6 +294,139 @@ def update_var(vid: int, v: VariableIn):
         raise HTTPException(400, str(e))
     manager.restart_if_running(old["connection_id"])
     return {"ok": True}
+
+
+# ---------- Massenänderungen / CSV ----------
+class BulkUpdate(BaseModel):
+    ids: list[int]
+    set: dict[str, Any] = {}      # enabled, scale, offset, measurement, tags, write, params (teilweise)
+    delete: bool = False
+
+
+@app.post("/api/connections/{cid}/variables/bulk-update")
+def bulk_update_vars(cid: int, b: BulkUpdate):
+    _conn_or_404(cid)
+    own = {v["id"]: v for v in store.list_variables(cid)}
+    ids = [i for i in b.ids if i in own]
+    for vid in ids:
+        if b.delete:
+            store.delete_variable(vid)
+            continue
+        v, s_ = own[vid], b.set
+        data = {}
+        for k in ("enabled", "scale", "offset", "measurement"):
+            if k in s_:
+                data[k] = s_[k]
+        if "tags" in s_:
+            data["tags"] = {**(v.get("tags") or {}), **(s_["tags"] or {})} if s_.get("tags_merge") else (s_["tags"] or {})
+        if "write" in s_:
+            data["write"] = s_["write"] or {}
+        if s_.get("write_patch"):  # einzelne Schreib-Einstellungen ändern, Rest behalten (None = entfernen)
+            w = dict(v.get("write") or {})
+            for k, x in s_["write_patch"].items():
+                if x is None:
+                    w.pop(k, None)
+                else:
+                    w[k] = x
+            data["write"] = w
+        if s_.get("params"):
+            data["params"] = {**(v.get("params") or {}), **s_["params"]}
+        if data:
+            store.update_variable(vid, data)
+    manager.restart_if_running(cid)
+    return {"changed": len(ids)}
+
+
+CSV_BASE = ["name", "enabled", "scale", "offset", "measurement", "tags", "schreiben", "totzone", "spaetestens_s"]
+
+
+@app.get("/api/connections/{cid}/variables.csv")
+def export_vars_csv(cid: int):
+    c = _conn_or_404(cid)
+    keys = [f.key for f in REGISTRY[c["type"]].variable_fields] if c["type"] in REGISTRY else []
+    for v in store.list_variables(cid):  # Parameter, die das Plugin (nicht mehr) kennt, trotzdem mitnehmen
+        keys += [k for k in v["params"] if k not in keys]
+    buf = io.StringIO()
+    w = csv.writer(buf, delimiter=";")
+    w.writerow(CSV_BASE + keys)
+    for v in store.list_variables(cid):
+        wr = v.get("write") or {}
+        w.writerow([v["name"], 1 if v["enabled"] else 0, str(v["scale"]).replace(".", ","), str(v["offset"]).replace(".", ","),
+                    v["measurement"], ",".join(f"{k}={x}" for k, x in (v.get("tags") or {}).items()),
+                    {"immer": "immer", "aenderung": "aenderung"}.get(wr.get("mode"), ""),
+                    str(wr.get("deadband", "")).replace(".", ","), wr.get("heartbeat_s", "")]
+                   + [v["params"].get(k, "") for k in keys])
+    name = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in c["name"])
+    return Response("\ufeff" + buf.getvalue(), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="variablen_{name}.csv"'})
+
+
+def _num(x, default=None):
+    x = str(x if x is not None else "").strip().replace(",", ".")
+    if x == "":
+        return default
+    return float(x)
+
+
+@app.post("/api/connections/{cid}/variables.csv")
+async def import_vars_csv(cid: int, request: Request):
+    c = _conn_or_404(cid)
+    text = (await request.body()).decode("utf-8-sig", "replace")
+    if not text.strip():
+        raise HTTPException(400, "Leere Datei")
+    dialect = ";" if text.split("\n", 1)[0].count(";") >= text.split("\n", 1)[0].count(",") else ","
+    rows = list(csv.DictReader(io.StringIO(text), delimiter=dialect))
+    if not rows or "name" not in rows[0]:
+        raise HTTPException(400, "Spalte 'name' fehlt (erste Zeile = Spaltennamen, Trennzeichen ; oder ,)")
+    fields = {f.key: f for f in REGISTRY[c["type"]].variable_fields} if c["type"] in REGISTRY else {}
+    existing = {v["name"]: v for v in store.list_variables(cid)}
+    created = updated = 0
+    errors = []
+    for n, r in enumerate(rows, start=2):
+        name = (r.get("name") or "").strip()
+        if not name:
+            continue
+        try:
+            params = {}
+            for k, val in r.items():
+                if k in CSV_BASE or k is None:
+                    continue
+                val = (val or "").strip()
+                if val == "":
+                    continue
+                f = fields.get(k)
+                params[k] = _num(val) if f is not None and f.type == "number" else val
+                if isinstance(params[k], float) and params[k].is_integer():
+                    params[k] = int(params[k])
+            tags = {}
+            for part in (r.get("tags") or "").split(","):
+                if "=" in part:
+                    a, b_ = part.split("=", 1)
+                    tags[a.strip()] = b_.strip()
+            wr = {}
+            mode = (r.get("schreiben") or "").strip().lower()
+            if mode in ("immer", "aenderung", "änderung"):
+                wr["mode"] = "aenderung" if mode != "immer" else "immer"
+            if _num(r.get("totzone")) is not None:
+                wr["deadband"] = _num(r.get("totzone"))
+            if _num(r.get("spaetestens_s")) is not None:
+                wr["heartbeat_s"] = _num(r.get("spaetestens_s"))
+            missing = [f.label for f in fields.values() if f.required and f.key not in params]
+            if missing:
+                raise ValueError("fehlt: " + ", ".join(missing))
+            data = {"name": name, "enabled": str(r.get("enabled", "1")).strip().lower() not in ("0", "nein", "false", "no"),
+                    "scale": _num(r.get("scale"), 1.0), "offset": _num(r.get("offset"), 0.0),
+                    "measurement": (r.get("measurement") or "").strip(), "tags": tags, "params": params, "write": wr}
+            if name in existing:
+                store.update_variable(existing[name]["id"], data)
+                updated += 1
+            else:
+                store.create_variable(cid, data)
+                created += 1
+        except Exception as e:
+            errors.append(f"Zeile {n} ({name}): {e}")
+    manager.restart_if_running(cid)
+    return {"created": created, "updated": updated, "errors": errors[:50]}
 
 
 @app.delete("/api/variables/{vid}")

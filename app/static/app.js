@@ -197,18 +197,96 @@ function varDesc(v, p) {
 function renderVars(c, box) {
   const p = PLUGINS[c.type] || {variable_fields: []};
   $(".vars tbody", box).innerHTML = c.variables.map(v => `<tr data-vid="${v.id}">
+    <td><input type="checkbox" class="vsel"></td>
     <td><input type="checkbox" class="venable"${v.enabled ? " checked" : ""}></td>
     <td>${esc(v.name)}${v.scale !== 1 || v.offset !== 0 ? `<br><span class="help">×${v.scale} + ${v.offset}</span>` : ""}</td>
     <td>${varDesc(v, p)}</td><td class="val">–</td><td class="ts muted">–</td>
     <td><button class="vedit">Bearbeiten</button> <button class="vdel danger">✕</button></td></tr>`).join("")
-    || `<tr><td colspan="6" class="muted">Noch keine Variablen. „+ Variable“ oder „Variablen suchen“.</td></tr>`;
+    || `<tr><td colspan="7" class="muted">Noch keine Variablen. „+ Variable“ oder „Variablen suchen“.</td></tr>`;
   $$("tr[data-vid]", box).forEach(tr => {
     const v = c.variables.find(x => x.id === +tr.dataset.vid);
     $(".vedit", tr).onclick = () => editVar(c, v);
     $(".vdel", tr).onclick = async () => { if (confirm(`Variable "${v.name}" löschen?`)) { await api(`/api/variables/${v.id}`, {method: "DELETE"}); await loadAll(); } };
     $(".venable", tr).onchange = async e => { await api(`/api/variables/${v.id}`, {method: "PUT", body: {...v, enabled: e.target.checked}}); await loadAll(); };
   });
+  setupBulk(c, box);
 }
+
+// ---------- Massenänderungen ----------
+function setupBulk(c, box) {
+  const sel = () => $$(".vsel:checked", box).map(i => +i.closest("tr").dataset.vid);
+  const bar = $(".bulkBar", box), all = $(".selAll", box);
+  const upd = () => {
+    const n = sel().length;
+    bar.classList.toggle("hidden", !n);
+    $(".bulkCount", box).textContent = `${n} ausgewählt:`;
+    all.checked = n > 0 && n === c.variables.length;
+    all.indeterminate = n > 0 && n < c.variables.length;
+  };
+  $$(".vsel", box).forEach(i => i.onchange = upd);
+  all.checked = false;
+  all.onchange = () => { $$(".vsel", box).forEach(i => i.checked = all.checked); upd(); };
+  upd();
+  const run = async body => {
+    const r = await api(`/api/connections/${c.id}/variables/bulk-update`, {method: "POST", body: {ids: sel(), ...body}});
+    await loadAll();
+    return r;
+  };
+  $(".bulkOn", box).onclick = () => run({set: {enabled: true}});
+  $(".bulkOff", box).onclick = () => run({set: {enabled: false}});
+  $(".bulkDel", box).onclick = () => { const n = sel().length; if (confirm(`${n} Variablen löschen?`)) run({delete: true}); };
+  $(".bulkEdit", box).onclick = () => bulkEditDialog(c, sel());
+  $(".csvExport", box).onclick = () => { location.href = `/api/connections/${c.id}/variables.csv`; };
+  $(".csvImport", box).onchange = async e => {
+    const f = e.target.files[0];
+    if (!f) return;
+    try {
+      const r = await fetch(`/api/connections/${c.id}/variables.csv`, {method: "POST", body: await f.text(), headers: {"Content-Type": "text/csv"}});
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.detail || r.statusText);
+      await loadAll();
+      flash($("#connDetail"), `CSV: ${d.created} neu, ${d.updated} aktualisiert.` + (d.errors.length ? "\nFehler:\n" + d.errors.join("\n") : ""));
+    } catch (err) { flash($("#connDetail"), "CSV-Import fehlgeschlagen: " + err.message); }
+    e.target.value = "";
+  };
+}
+
+function bulkEditDialog(c, ids) {
+  const p = PLUGINS[c.type] || {variable_fields: []};
+  const unchanged = `<option value="">– unverändert –</option>`;
+  const paramFields = p.variable_fields.filter(f => f.type === "select" || ["unit_id"].includes(f.key));
+  openDialog(`<h2 class="full">${ids.length} Variablen gemeinsam bearbeiten</h2>
+    <p class="help full">Nur ausgefüllte Felder werden geändert, leere bleiben, wie sie sind.</p>
+    <label>Faktor<input name="b_scale" type="number" step="any" placeholder="unverändert"></label>
+    <label>Offset<input name="b_offset" type="number" step="any" placeholder="unverändert"></label>
+    <label>Measurement<input name="b_meas" placeholder="unverändert (- = leeren)"></label>
+    <label>Tags hinzufügen/ändern<input name="b_tags" placeholder="z. B. standort=keller"></label>
+    <label>Schreiben<select name="b_wmode">${unchanged}<option value="inherit">wie Verbindung</option><option value="immer">jede Abfrage</option><option value="aenderung">nur bei Änderung</option></select></label>
+    <label>Totzone<input name="b_dead" type="number" step="any" min="0" placeholder="unverändert"></label>
+    <label>Spätestens schreiben nach (s)<input name="b_beat" type="number" step="1" min="0" placeholder="unverändert"></label>
+    ${paramFields.map(f => f.type === "select"
+      ? `<label>${esc(f.label)}<select name="p_${f.key}">${unchanged}${f.options.map(o => `<option>${esc(o)}</option>`).join("")}</select></label>`
+      : `<label>${esc(f.label)}<input name="p_${f.key}" type="${f.type === "number" ? "number" : "text"}" placeholder="unverändert"></label>`).join("")}`,
+    async form => {
+      const E = form.elements, set = {}, params = {};
+      if (E.b_scale.value !== "") set.scale = Number(E.b_scale.value);
+      if (E.b_offset.value !== "") set.offset = Number(E.b_offset.value);
+      if (E.b_meas.value !== "") set.measurement = E.b_meas.value === "-" ? "" : E.b_meas.value;
+      if (E.b_tags.value.trim()) { set.tags = strToTags(E.b_tags.value); set.tags_merge = true; }
+      paramFields.forEach(f => { const x = E["p_" + f.key].value; if (x !== "") params[f.key] = f.type === "number" ? Number(x) : x; });
+      if (Object.keys(params).length) set.params = params;
+      const wm = E.b_wmode.value, dead = E.b_dead.value, beat = E.b_beat.value;
+      if (wm || dead !== "" || beat !== "") {
+        set.write_patch = {};
+        if (wm) set.write_patch.mode = wm === "inherit" ? null : wm;
+        if (dead !== "") set.write_patch.deadband = Number(dead);
+        if (beat !== "") set.write_patch.heartbeat_s = Number(beat);
+      }
+      await api(`/api/connections/${c.id}/variables/bulk-update`, {method: "POST", body: {ids, set}});
+      await loadAll();
+    });
+}
+
 
 function editVar(c, v) {
   const p = PLUGINS[c.type];

@@ -131,9 +131,14 @@
     <pre class="result"></pre>
   </div>
   <div class="card">
-    <div class="row space"><h2>Variablen</h2><button class="addVar primary">+ Variable</button></div>
+    <div class="row space"><h2>Variablen</h2>
+      <div class="row"><button class="csvExport">CSV exportieren</button><label class="button csvImportLbl">CSV importieren<input type="file" accept=".csv,text/csv" class="csvImport hidden"></label>
+        <button class="addVar primary">+ Variable</button></div></div>
+    <div class="row bulkBar hidden"><b class="bulkCount"></b>
+      <button class="bulkOn">Aktivieren</button><button class="bulkOff">Deaktivieren</button>
+      <button class="bulkEdit">Gemeinsam bearbeiten …</button><button class="bulkDel danger">Löschen</button></div>
     <table class="vars">
-      <thead><tr><th>Aktiv</th><th>Name (Feld)</th><th>Adresse / Parameter</th><th>Wert</th><th>Zeit</th><th></th></tr></thead>
+      <thead><tr><th><input type="checkbox" class="selAll" title="Alle auswählen"></th><th>Aktiv</th><th>Name (Feld)</th><th>Adresse / Parameter</th><th>Wert</th><th>Zeit</th><th></th></tr></thead>
       <tbody></tbody>
     </table>
   </div>
